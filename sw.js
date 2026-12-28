@@ -1,4 +1,4 @@
-const CACHE_NAME = 'glucotrack-v6';
+const CACHE_NAME = 'glucotrack-v7';
 const ASSETS = [
   './',
   './index.html',
