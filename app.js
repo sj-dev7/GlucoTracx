@@ -5,6 +5,54 @@
   // ==================== STATE & SAFE MIGRATION ====================
   const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '' };
 
+  const DEFAULT_MEDS = [
+    {
+      id: 'rm_lantus',
+      name: 'Injection Lantus',
+      dose: '16 U',
+      type: 'insulin',
+      times: '10:00 PM (Target: Night 80-120, Fasting 100-120; if night low, decrease by 1 U)',
+      stock: null,
+      stockUnit: 'cartridges'
+    },
+    {
+      id: 'rm_humalog',
+      name: 'Injection Humalog',
+      dose: '20 U / 20 U / 19 U',
+      type: 'insulin',
+      times: 'Breakfast 20 U, Lunch 20 U, Dinner 19 U (Increase by 2 U if glucose > 201 mg/dL)',
+      stock: null,
+      stockUnit: 'cartridges'
+    },
+    {
+      id: 'rm_calgrow',
+      name: 'Cap Calgrow XT',
+      dose: '1 Cap',
+      type: 'oral',
+      times: 'After Lunch (Alternate Days)',
+      stock: null,
+      stockUnit: 'days'
+    },
+    {
+      id: 'rm_drise',
+      name: 'Cap D-Rise 60000 IU',
+      dose: '60000 Units',
+      type: 'oral',
+      times: '1 Capsule every 15 Days',
+      stock: null,
+      stockUnit: 'capsules'
+    }
+  ];
+
+  const DEFAULT_RX = [
+    {
+      id: 'rx_fortis_20261221',
+      doctor: 'Dr. Abhay Inderjit Ahluwalia (Fortis Memorial, Gurugram)',
+      notes: 'Follow-up: 21 May 2027 • Tests: HbA1c, Glucose F & PP, KFT, Lipid Profile',
+      date: '2026-12-21'
+    }
+  ];
+
   function safeParse(key, fallback) {
     try {
       const raw = localStorage.getItem(key);
@@ -35,30 +83,105 @@
     const copy = Object.assign({}, l);
     if (!copy.id) copy.id = 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
     if (!copy.ts) {
-      copy.ts = copy.timestamp || copy.date || new Date().toISOString();
+      copy.ts = copy.timestamp || copy.datetime || copy.date || new Date().toISOString();
     }
     if (copy.type === 'glucose' && copy.val == null) {
       copy.val = copy.value != null ? copy.value : copy.reading;
     }
+    if (copy.type === 'meal') {
+      const extracted = typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(copy) : [];
+      if ((!Array.isArray(copy.items) || !copy.items.length) && extracted.length) {
+        copy.items = extracted;
+      }
+      if (!copy.mealName && extracted.length) {
+        copy.mealName = extracted.map(it => it.qty && Number(it.qty) !== 1 ? `${it.name} (${it.qty}x)` : it.name).join(' + ');
+      }
+      if (copy.carbs == null && copy.totalCarbs != null) copy.carbs = copy.totalCarbs;
+      if (copy.cal == null && (copy.kcal != null || copy.calories != null || copy.totalCal != null)) {
+        copy.cal = copy.kcal ?? copy.calories ?? copy.totalCal;
+      }
+    }
     return copy;
   }
 
+  function normalizeMed(m, idx) {
+    if (!m || typeof m !== 'object') return null;
+    const name = String(m.name || m.medName || m.title || m.drug || m.label || '').trim();
+    if (!name) return null;
+    const rawType = String(m.type || m.category || '').toLowerCase();
+    const isInsulin = rawType.includes('ins') || /insulin|humalog|lantus|novorapid|tresiba|toujeo|apidra|basaglar|fiasp|ryzodeg|mixtard|actrapid/i.test(name);
+    const rawTimes = Array.isArray(m.times) ? m.times.join(', ') : (m.times || m.schedule || m.time || m.freq || m.frequency || 'Daily');
+    const rawStock = m.stock ?? m.qty ?? m.remaining ?? m.count ?? null;
+    return Object.assign({}, m, {
+      id: String(m.id || ('rm_' + Date.now() + '_' + (idx || 0))),
+      name,
+      dose: String(m.dose || m.dosage || m.units || m.strength || '').trim(),
+      type: isInsulin ? 'insulin' : 'oral',
+      times: String(rawTimes).trim() || 'Daily',
+      stock: (rawStock !== null && rawStock !== '') ? Number(rawStock) : null,
+      stockUnit: String(m.stockUnit || m.unit || (isInsulin ? 'cartridges' : 'days')).trim()
+    });
+  }
+
+  function getDeletedFoodIds() {
+    const arr = safeParse('gt_deleted_foods', []);
+    return new Set(Array.isArray(arr) ? arr : []);
+  }
+
   function mergeDefaultFoods(savedFoods) {
-    if (!Array.isArray(savedFoods) || !savedFoods.length) {
-      return (window.GT_DEFAULT_FOODS || []).map(x => Object.assign({}, x));
-    }
-    return savedFoods;
+    const deleted = getDeletedFoodIds();
+    const defaults = (window.GT_DEFAULT_FOODS || []).map(x => Object.assign({}, x));
+    const normFn = typeof window.gtNormalizeFood === 'function'
+      ? window.gtNormalizeFood
+      : (x => (x && x.name ? x : null));
+
+    const savedArr = Array.isArray(savedFoods) ? savedFoods.map((f, i) => normFn(f, i)).filter(Boolean) : [];
+    const seenIds = new Set();
+    const seenNames = new Set();
+    const merged = [];
+
+    savedArr.forEach(f => {
+      const nKey = f.name.toLowerCase();
+      if (!seenIds.has(f.id) && !seenNames.has(nKey)) {
+        seenIds.add(f.id);
+        seenNames.add(nKey);
+        merged.push(f);
+      }
+    });
+
+    defaults.forEach(f => {
+      const nKey = f.name.toLowerCase();
+      if (!deleted.has(f.id) && !seenIds.has(f.id) && !seenNames.has(nKey)) {
+        seenIds.add(f.id);
+        seenNames.add(nKey);
+        merged.push(f);
+      }
+    });
+
+    return merged;
   }
 
   const state = {
     logs: loadWithFallback('gt_logs', ['glucotrack_logs', 'glucotracx_logs'], []).map(normalizeLog).filter(Boolean),
-    meds: loadWithFallback('gt_meds', ['glucotrack_meds', 'glucotracx_meds'], []),
+    meds: loadWithFallback('gt_meds', ['gt_regimen', 'gt_med', 'glucotrack_meds', 'glucotracx_meds', 'glucotrack_regimen', 'meds', 'medications', 'regimen', 'activeMeds'], []).map(normalizeMed).filter(Boolean),
     labs: loadWithFallback('gt_labs', ['glucotrack_labs', 'glucotracx_labs'], []),
     rx: loadWithFallback('gt_rx', ['glucotrack_rx'], []),
     combos: loadWithFallback('gt_combos', ['glucotrack_combos'], []),
-    foods: mergeDefaultFoods(loadWithFallback('gt_foods', ['glucotrack_foods'], null)),
+    foods: mergeDefaultFoods(loadWithFallback('gt_foods', ['glucotrack_foods', 'gt_custom_foods'], null)),
     settings: Object.assign({}, DEFAULT_SETTINGS, loadWithFallback('gt_set', ['glucotrack_settings', 'gt_settings'], {}))
   };
+  const wasReset = localStorage.getItem('gt_was_reset') === '1';
+  if (!wasReset && !state.meds.length) {
+    state.meds = DEFAULT_MEDS.map(m => Object.assign({}, m));
+  }
+  if (!wasReset && !state.rx.length) {
+    state.rx = DEFAULT_RX.map(r => Object.assign({}, r));
+  }
+  try {
+    localStorage.setItem('gt_foods', JSON.stringify(state.foods));
+    if (state.meds.length) localStorage.setItem('gt_meds', JSON.stringify(state.meds));
+    if (state.rx.length) localStorage.setItem('gt_rx', JSON.stringify(state.rx));
+  } catch (_) {}
 
   let plate = [];
   let selectedSite = '';
@@ -117,20 +240,15 @@
       .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
   }
 
-  // Convert ANY meal log (array OR old '+' joined string) into vertical bulleted HTML list
+  // Convert ANY meal log (current or legacy schema) into vertical bulleted HTML list
   function renderMealBulletsHtml(log) {
-    let items = [];
-    if (Array.isArray(log.items) && log.items.length) {
-      items = log.items.map(it => {
-        const qtyStr = it.qty && Number(it.qty) !== 1 ? ` <strong>(${it.qty}x)</strong>` : '';
-        const carbStr = it.carbs != null ? ` <span style="color:var(--muted);font-size:12px;">• ${Math.round(Number(it.carbs) * (Number(it.qty) || 1))}g C</span>` : '';
-        return `${escHtml(it.name)}${qtyStr}${carbStr}`;
-      });
-    } else {
-      const raw = String(log.mealName || log.desc || log.title || 'Meal');
-      items = raw.split(/\s*\+\s*|\n/).map(s => s.trim()).filter(Boolean).map(p => escHtml(p));
-    }
-    if (!items.length) items = ['Meal logged'];
+    const extracted = typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(log) : [];
+    const items = extracted.map(it => {
+      const qtyStr = it.qty && Number(it.qty) !== 1 ? ` <strong>(${it.qty}x)</strong>` : '';
+      const carbStr = it.carbs != null ? ` <span style="color:var(--muted);font-size:12px;">• ${Math.round(Number(it.carbs) * (Number(it.qty) || 1))}g C</span>` : '';
+      return `${escHtml(it.name)}${qtyStr}${carbStr}`;
+    });
+    if (!items.length) items.push('Meal logged');
     return `<ul class="meal-bullets">${items.map(li => `<li>${li}</li>`).join('')}</ul>`;
   }
 
@@ -671,11 +789,13 @@
     const tCarb = plate.reduce((s, it) => s + it.carbs * it.qty, 0);
     const tCal = plate.reduce((s, it) => s + it.cal * it.qty, 0);
 
+    const itemsCopy = plate.map(it => Object.assign({}, it));
     const entry = {
       id: 'm_' + Date.now(),
       type: 'meal',
       slot: document.getElementById('mealSlot').value,
-      items: plate.map(it => Object.assign({}, it)),
+      items: itemsCopy,
+      mealName: itemsCopy.map(it => it.qty && Number(it.qty) !== 1 ? `${it.name} (${it.qty}x)` : it.name).join(' + '),
       carbs: Math.round(tCarb * 10) / 10,
       cal: Math.round(tCal),
       tags: state.settings.dayMode ? [state.settings.dayMode] : [],
@@ -849,6 +969,7 @@
       stockUnit: document.getElementById('regStockUnit').value.trim() || 'units'
     });
     persist('gt_meds', state.meds);
+    try { localStorage.removeItem('gt_was_reset'); } catch (_) {}
     ['regName', 'regDose', 'regTimes', 'regStock', 'regStockUnit'].forEach(id => document.getElementById(id).value = '');
     renderCare();
     showToast('Saved to Active Regimen.');
@@ -928,36 +1049,85 @@
       tirBox.textContent = '';
     }
 
-    // Pre-Meal -> Post-Meal Delta Pairing + Bulleted Meals
-    const meals = state.logs.filter(l => l.type === 'meal').sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 12);
-    const gLogs = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0);
+    // Date-Wise Daily Insights + Pre-Meal -> Post-Meal Delta & Multi-Meal Attribution
+    const gLogs = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0)
+      .sort((a, b) => new Date(a.ts) - new Date(b.ts));
     const deltaBox = document.getElementById('insightsMealDeltas');
 
-    if (!meals.length) {
-      deltaBox.innerHTML = '<div class="empty-state">Log meals and glucose readings to see pre→post meal impact.</div>';
+    const dayGroups = {};
+    state.logs.forEach(l => {
+      if (l.type !== 'meal' && l.type !== 'glucose') return;
+      const dk = localDateKey(l.ts);
+      if (!dayGroups[dk]) dayGroups[dk] = { meals: [], glucose: [] };
+      if (l.type === 'meal') dayGroups[dk].meals.push(l);
+      if (l.type === 'glucose' && Number(l.val) > 0) dayGroups[dk].glucose.push(l);
+    });
+
+    const dateKeys = Object.keys(dayGroups).sort().reverse();
+    if (!dateKeys.length) {
+      deltaBox.innerHTML = '<div class="empty-state">Log meals and glucose readings to see date-wise daily insights and pre→post meal impact.</div>';
       return;
     }
 
-    deltaBox.innerHTML = meals.map(m => {
-      const mt = new Date(m.ts).getTime();
-      const pre = gLogs.find(g => { const d = mt - new Date(g.ts).getTime(); return d >= 0 && d <= 90 * 60000; });
-      const post = gLogs.find(g => { const d = new Date(g.ts).getTime() - mt; return d >= 60 * 60000 && d <= 210 * 60000; });
-      let deltaBadge = '<span class="badge badge-oat">No paired post-meal reading</span>';
-      if (pre && post) {
-        const diff = Math.round(Number(post.val) - Number(pre.val));
-        const sign = diff >= 0 ? '+' : '';
-        const cls = diff > 60 ? 'badge-crimson' : (diff > 40 ? 'badge-amber' : 'badge-green');
-        deltaBadge = `<span class="badge ${cls}">Delta: ${sign}${diff} mg/dL (${pre.val} → ${post.val})</span>`;
-      } else if (post) {
-        deltaBadge = `<span class="badge badge-oat">Post-Meal: ${fmtGlucose(post.val)} ${state.settings.unit}</span>`;
+    deltaBox.innerHTML = dateKeys.map(dk => {
+      const dg = dayGroups[dk];
+      const dayG = dg.glucose.slice().sort((a, b) => new Date(a.ts) - new Date(b.ts));
+      const dayM = dg.meals.slice().sort((a, b) => new Date(b.ts) - new Date(a.ts));
+
+      let summaryHtml = '';
+      if (dayG.length) {
+        const vals = dayG.map(x => Number(x.val));
+        const avg = Math.round(vals.reduce((a, b) => a + b, 0) / vals.length);
+        const minV = Math.min(...vals);
+        const maxV = Math.max(...vals);
+        const inR = Math.round((vals.filter(v => v >= lowT && v <= highT).length / vals.length) * 100);
+        const lows = vals.filter(v => v < lowT).length;
+        const highs = vals.filter(v => v > highT).length;
+        const totalCarbs = Math.round(dayM.reduce((s, m) => s + Number(m.carbs || 0), 0));
+        summaryHtml = `<div class="log-row" style="background:var(--bg);border-color:var(--oat);">
+          <div class="log-row-top" style="flex-wrap:wrap;">
+            <strong>Daily Summary</strong>
+            <span class="badge ${inR >= 70 ? 'badge-green' : 'badge-amber'}">TIR: ${inR}%</span>
+          </div>
+          <div class="card-sub" style="margin-top:4px;">
+            Glucose (${dayG.length}): Min ${fmtGlucose(minV)} • Avg ${fmtGlucose(avg)} • Max ${fmtGlucose(maxV)} ${escHtml(state.settings.unit)}
+            ${lows ? ` • <strong style="color:var(--crimson);">${lows} Low</strong>` : ''}
+            ${highs ? ` • <strong style="color:var(--amber);">${highs} High</strong>` : ''}
+            ${dayM.length ? ` • Total Carbs: ${totalCarbs}g` : ''}
+          </div>
+        </div>`;
       }
-      return `<div class="log-row">
-        <div class="log-row-top">
-          <strong>${escHtml(m.slot || 'Meal')} • ${localDateKey(m.ts)} ${fmtTime(m.ts)}</strong>
-          ${deltaBadge}
+
+      const mealsHtml = dayM.map(m => {
+        const mt = new Date(m.ts).getTime();
+        const pre = gLogs.slice().reverse().find(g => { const d = mt - new Date(g.ts).getTime(); return d >= 0 && d <= 90 * 60000; });
+        const post = gLogs.find(g => { const d = new Date(g.ts).getTime() - mt; return d >= 60 * 60000 && d <= 210 * 60000; });
+        let deltaBadge = '<span class="badge badge-oat">No paired post-meal reading</span>';
+        if (pre && post) {
+          const diff = Math.round(Number(post.val) - Number(pre.val));
+          const sign = diff >= 0 ? '+' : '';
+          const cls = diff > 60 ? 'badge-crimson' : (diff > 40 ? 'badge-amber' : 'badge-green');
+          deltaBadge = `<span class="badge ${cls}">Delta: ${sign}${diff} mg/dL (${fmtGlucose(pre.val)} → ${fmtGlucose(post.val)})</span>`;
+        } else if (post) {
+          deltaBadge = `<span class="badge badge-oat">Post-Meal: ${fmtGlucose(post.val)} ${escHtml(state.settings.unit)}</span>`;
+        }
+        return `<div class="log-row">
+          <div class="log-row-top" style="flex-wrap:wrap;">
+            <strong>${escHtml(m.slot || 'Meal')} • ${fmtTime(m.ts)}</strong>
+            ${deltaBadge}
+          </div>
+          ${renderMealBulletsHtml(m)}
+          <div class="card-sub">Total: ${Math.round(Number(m.carbs || 0))}g carbs${m.cal ? ` • ${Math.round(Number(m.cal))} kcal` : ''}</div>
+        </div>`;
+      }).join('');
+
+      return `<div class="date-group">
+        <div class="date-group-hdr">
+          <span>${fmtDateNice(dk)}</span>
+          <span class="badge badge-oat">${dayG.length} glucose • ${dayM.length} ${dayM.length === 1 ? 'meal' : 'meals'}</span>
         </div>
-        ${renderMealBulletsHtml(m)}
-        <div class="card-sub">Total: ${Math.round(Number(m.carbs || 0))}g carbs • ${Math.round(Number(m.cal || 0))} kcal</div>
+        ${summaryHtml}
+        ${mealsHtml || '<div class="card-sub" style="padding:4px 6px;">No meals logged on this date.</div>'}
       </div>`;
     }).join('');
   }
@@ -1233,6 +1403,9 @@
 
   window.deleteFoodFromDb = function(id) {
     if (!confirm('Permanently delete this food item from your database?')) return;
+    const deleted = getDeletedFoodIds();
+    deleted.add(id);
+    persist('gt_deleted_foods', Array.from(deleted));
     state.foods = state.foods.filter(f => f.id !== id);
     persist('gt_foods', state.foods);
     renderFoodDatabaseList();
@@ -1324,6 +1497,7 @@
       exportedAt: new Date().toISOString(),
       gt_logs: state.logs,
       gt_meds: state.meds,
+      meds: state.meds,
       gt_labs: state.labs,
       gt_rx: state.rx,
       gt_combos: state.combos,
@@ -1341,7 +1515,8 @@
   window.exportCSVLogs = function() {
     const rows = [['Date', 'Time', 'Type', 'Reading', 'Meal/Items', 'Carbs', 'Med/Dose', 'Site', 'Notes']];
     state.logs.forEach(l => {
-      const mealTxt = Array.isArray(l.items) ? l.items.map(i => `${i.name} (${i.qty}x)`).join('; ') : (l.mealName || '');
+      const mealItems = l.type === 'meal' && typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(l) : [];
+      const mealTxt = mealItems.length ? mealItems.map(i => i.qty && Number(i.qty) !== 1 ? `${i.name} (${i.qty}x)` : i.name).join('; ') : (l.mealName || '');
       rows.push([
         localDateKey(l.ts), fmtTime(l.ts), l.type || '', l.val || '',
         mealTxt, l.carbs || '', `${l.medName || ''} ${l.dose || ''}`.trim(), l.site || '', l.notes || ''
@@ -1362,18 +1537,21 @@
     reader.onload = () => {
       try {
         const d = JSON.parse(reader.result);
-        const logs = d.gt_logs || d.logs || [];
-        const meds = d.gt_meds || d.meds || [];
-        const labs = d.gt_labs || d.labs || [];
-        const rx = d.gt_rx || d.rx || [];
+        const logs = d.gt_logs || d.logs || d.entries || d.history || (d.data && d.data.logs) || [];
+        const meds = d.gt_meds || d.gt_regimen || d.meds || d.medications || d.regimen || d.activeMeds || d.medList || (d.data && (d.data.gt_meds || d.data.meds || d.data.regimen)) || [];
+        const labs = d.gt_labs || d.labs || d.labReports || (d.data && d.data.labs) || [];
+        const rx = d.gt_rx || d.rx || d.prescriptions || [];
         const combos = d.gt_combos || d.combos || [];
+        const rawFoods = d.gt_foods || d.foods || d.customFoods || [];
+        const rawSet = d.gt_set || d.settings || null;
         if (Array.isArray(logs)) { state.logs = logs.map(normalizeLog).filter(Boolean); persist('gt_logs', state.logs); }
-        if (Array.isArray(meds)) { state.meds = meds; persist('gt_meds', state.meds); }
+        if (Array.isArray(meds)) { state.meds = meds.map(normalizeMed).filter(Boolean); persist('gt_meds', state.meds); }
         if (Array.isArray(labs)) { state.labs = labs; persist('gt_labs', state.labs); }
         if (Array.isArray(rx)) { state.rx = rx; persist('gt_rx', state.rx); }
         if (Array.isArray(combos)) { state.combos = combos; persist('gt_combos', state.combos); }
-        if (Array.isArray(d.gt_foods) && d.gt_foods.length) { state.foods = d.gt_foods; persist('gt_foods', state.foods); }
-        if (d.gt_set) { state.settings = Object.assign({}, DEFAULT_SETTINGS, d.gt_set); persist('gt_set', state.settings); }
+        state.foods = mergeDefaultFoods(Array.isArray(rawFoods) ? rawFoods : []);
+        persist('gt_foods', state.foods);
+        if (rawSet) { state.settings = Object.assign({}, DEFAULT_SETTINGS, rawSet); persist('gt_set', state.settings); }
         showToast('Backup restored successfully!');
         switchTab('today');
       } catch (e) {
@@ -1406,6 +1584,7 @@
     persist('gt_rx', state.rx);
     persist('gt_combos', state.combos);
     persist('gt_set', state.settings);
+    try { localStorage.setItem('gt_was_reset', '1'); } catch (_) {}
     // Keep gt_foods intact!
     closeResetModal();
     showToast('Personal data erased. Offline food DB preserved.');

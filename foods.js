@@ -176,3 +176,69 @@ window.gtCarbTier = function(carbs) {
   if (c <= 35) return { label: 'Mod Carb', cls: 'badge-amber' };
   return { label: 'High Carb', cls: 'badge-crimson' };
 };
+
+window.gtNormalizeFood = function(f, idx) {
+  if (!f || typeof f !== 'object') return null;
+  const name = String(f.name || f.n || f.food || f.title || f.label || '').trim();
+  if (!name) return null;
+  return {
+    id: String(f.id || ('f_imp_' + (idx || 0) + '_' + name.toLowerCase().replace(/[^a-z0-9]+/g, '_'))),
+    name,
+    serving: String(f.serving || f.s || f.portion || f.unit || '1 serving'),
+    cal: Number(f.cal ?? f.kcal ?? f.calories ?? f.k ?? 0) || 0,
+    carbs: Number(f.carbs ?? f.carb ?? f.c ?? 0) || 0,
+    pro: Number(f.pro ?? f.protein ?? f.p ?? 0) || 0,
+    fat: Number(f.fat ?? f.f ?? 0) || 0,
+    fib: Number(f.fib ?? f.fiber ?? f.fibre ?? 0) || 0
+  };
+};
+
+// Extract meal items from ANY current or legacy GlucoTrack/GlucoTracx log schema
+window.gtExtractMealItems = function(log) {
+  if (!log || typeof log !== 'object') return [];
+  const arrCandidates = [log.items, log.foods, log.mealItems, log.plate, log.list, log.entries];
+  for (const cand of arrCandidates) {
+    if (Array.isArray(cand) && cand.length) {
+      const parsed = cand.map(it => {
+        if (typeof it === 'string') {
+          const s = it.trim();
+          return s ? { name: s, qty: 1, carbs: null, cal: null } : null;
+        }
+        if (it && typeof it === 'object') {
+          const name = String(it.name || it.food || it.title || it.label || it.n || it.item || it.desc || '').trim();
+          if (!name) return null;
+          const qty = Number(it.qty ?? it.portion ?? it.mult ?? it.q ?? it.count ?? 1) || 1;
+          const carbs = it.carbs ?? it.c ?? it.carb ?? null;
+          const cal = it.cal ?? it.kcal ?? it.calories ?? null;
+          return { name, qty, carbs: carbs != null ? Number(carbs) : null, cal: cal != null ? Number(cal) : null };
+        }
+        return null;
+      }).filter(Boolean);
+      if (parsed.length) return parsed;
+    }
+  }
+
+  // Fallback to string fields used across older versions
+  const strCandidates = [
+    log.mealName, log.name, log.food, log.meal,
+    typeof log.foods === 'string' ? log.foods : '',
+    typeof log.items === 'string' ? log.items : '',
+    log.desc, log.description, log.title, log.label,
+    log.detail, log.details, log.summary, log.text,
+    (typeof log.val === 'string' && isNaN(Number(log.val))) ? log.val : '',
+    log.notes
+  ];
+
+  for (const raw of strCandidates) {
+    if (typeof raw === 'string' && raw.trim()) {
+      const cleaned = raw.trim();
+      if (/^meal( logged)?$/i.test(cleaned)) continue;
+      // Split on '+', newline, or ';' (preserving commas inside parentheses like 'Salad (Cucumber, Tomato)')
+      const parts = cleaned.split(/\s*\+\s*|\r?\n|\s*;\s*/).map(s => s.trim()).filter(Boolean);
+      if (parts.length) {
+        return parts.map(p => ({ name: p, qty: 1, carbs: null, cal: null }));
+      }
+    }
+  }
+  return [];
+};

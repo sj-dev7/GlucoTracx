@@ -54,14 +54,8 @@ window.gtGeneratePDFReport = function(logs, meds, labs, settings, rangeDays) {
   };
 
   const mealToLines = (log) => {
-    let items = [];
-    if (Array.isArray(log.items) && log.items.length) {
-      items = log.items.map(it => `- ${it.name}${it.qty && it.qty !== 1 ? ` (${it.qty}x)` : ''}`);
-    } else if (log.mealName || log.desc || log.title) {
-      const raw = String(log.mealName || log.desc || log.title);
-      const parts = raw.split(/\s*\+\s*|\n/).map(s => s.trim()).filter(Boolean);
-      items = parts.map(p => `- ${p}`);
-    }
+    const extracted = typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(log) : [];
+    const items = extracted.map(it => `- ${it.name}${it.qty && Number(it.qty) !== 1 ? ` (${it.qty}x)` : ''}`);
     if (log.carbs != null && log.carbs !== '') {
       items.push(`Total: ${Math.round(Number(log.carbs))}g carbs` + (log.cal ? `, ${Math.round(Number(log.cal))} kcal` : ''));
     }
@@ -333,6 +327,60 @@ window.gtGeneratePDFReport = function(logs, meds, labs, settings, rangeDays) {
       });
       y -= rowH;
     });
+
+    // Shaded Daily Insight & Multi-Meal Attribution Callout Box
+    const dayMeals = dayLogs.filter(l => l.type === 'meal').sort((a, b) => new Date(a.ts || a.date) - new Date(b.ts || b.date));
+    const insightLines = [];
+    if (dayG.length) {
+      const dVals = dayG.map(x => Number(x.val));
+      const dMin = Math.min(...dVals);
+      const dMax = Math.max(...dVals);
+      const dAvg = Math.round(dVals.reduce((a, b) => a + b, 0) / dVals.length);
+      const dInR = Math.round((dVals.filter(v => v >= lowT && v <= highT).length / dVals.length) * 100);
+      const dLows = dVals.filter(v => v < lowT).length;
+      const dHighs = dVals.filter(v => v > highT).length;
+      const dCarbs = Math.round(dayMeals.reduce((s, m) => s + Number(m.carbs || 0), 0));
+      let statLine = `Glucose (${dayG.length}): Min ${dMin}, Avg ${dAvg}, Max ${dMax} mg/dL | TIR: ${dInR}%`;
+      if (dLows) statLine += ` | ${dLows} Low`;
+      if (dHighs) statLine += ` | ${dHighs} High`;
+      if (dayMeals.length) statLine += ` | Daily Carbs: ${dCarbs}g`;
+      insightLines.push(...wrapLines(statLine, 92));
+    }
+
+    dayMeals.forEach(m => {
+      const mt = new Date(m.ts || m.date).getTime();
+      const pre = gLogs.slice().reverse().find(g => { const d = mt - new Date(g.ts || g.date).getTime(); return d >= 0 && d <= 90 * 60000; });
+      const post = gLogs.find(g => { const d = new Date(g.ts || g.date).getTime() - mt; return d >= 60 * 60000 && d <= 210 * 60000; });
+      const mItems = typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(m) : [];
+      const mSummary = mItems.length ? mItems.map(it => it.qty && Number(it.qty) !== 1 ? `${it.name} (${it.qty}x)` : it.name).join(', ') : (m.mealName || 'Meal');
+      let impact = 'No paired post-meal reading';
+      if (pre && post) {
+        const diff = Math.round(Number(post.val) - Number(pre.val));
+        impact = `Delta: ${diff >= 0 ? '+' : ''}${diff} mg/dL (${pre.val} -> ${post.val})`;
+      } else if (post) {
+        impact = `Post-Meal: ${post.val} mg/dL`;
+      }
+      const mTime = new Date(m.ts || m.date).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+      const attrLine = `- ${m.slot || 'Meal'} (${mTime}): ${mSummary}${m.carbs != null ? ` [${Math.round(Number(m.carbs))}g C]` : ''} | ${impact}`;
+      insightLines.push(...wrapLines(attrLine, 92));
+    });
+
+    const dayTags = Array.from(new Set(dayLogs.flatMap(l => Array.isArray(l.tags) ? l.tags : [])));
+    if (dayTags.length) {
+      insightLines.push(...wrapLines(`Context Tags: ${dayTags.join(', ')}`, 92));
+    }
+
+    if (insightLines.length) {
+      const boxH = 18 + insightLines.length * 10 + 8;
+      ensureSpace(boxH + 8);
+      rect(M, y - boxH, CW, boxH, '#F7F3EC', '#D6AE84');
+      text('Daily Insight & Multi-Meal Attribution', M + 8, y - 12, 8.2, 'F2', '#6B4226');
+      insightLines.forEach((ln, li) => {
+        text(ln, M + 8, y - 24 - li * 10, 7.6, 'F1', '#362218');
+      });
+      y -= (boxH + 4);
+    }
+
     y -= 10;
   });
 
