@@ -1,0 +1,1479 @@
+/* GlucoTracx v2.5 — Modular Application Logic (Zero-Data-Loss Migration) */
+(function() {
+  'use strict';
+
+  // ==================== STATE & SAFE MIGRATION ====================
+  const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '' };
+
+  function safeParse(key, fallback) {
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw == null || raw === '') return fallback;
+      const parsed = JSON.parse(raw);
+      return parsed == null ? fallback : parsed;
+    } catch (e) {
+      return fallback;
+    }
+  }
+
+  // Non-destructive read with legacy key fallback
+  function loadWithFallback(primaryKey, altKeys, fallback) {
+    const primary = safeParse(primaryKey, null);
+    if (primary !== null) return primary;
+    for (const k of altKeys) {
+      const alt = safeParse(k, null);
+      if (alt !== null) {
+        try { localStorage.setItem(primaryKey, JSON.stringify(alt)); } catch (_) {}
+        return alt;
+      }
+    }
+    return fallback;
+  }
+
+  function normalizeLog(l) {
+    if (!l || typeof l !== 'object') return null;
+    const copy = Object.assign({}, l);
+    if (!copy.id) copy.id = 'log_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
+    if (!copy.ts) {
+      copy.ts = copy.timestamp || copy.date || new Date().toISOString();
+    }
+    if (copy.type === 'glucose' && copy.val == null) {
+      copy.val = copy.value != null ? copy.value : copy.reading;
+    }
+    return copy;
+  }
+
+  function mergeDefaultFoods(savedFoods) {
+    if (!Array.isArray(savedFoods) || !savedFoods.length) {
+      return (window.GT_DEFAULT_FOODS || []).map(x => Object.assign({}, x));
+    }
+    return savedFoods;
+  }
+
+  const state = {
+    logs: loadWithFallback('gt_logs', ['glucotrack_logs', 'glucotracx_logs'], []).map(normalizeLog).filter(Boolean),
+    meds: loadWithFallback('gt_meds', ['glucotrack_meds', 'glucotracx_meds'], []),
+    labs: loadWithFallback('gt_labs', ['glucotrack_labs', 'glucotracx_labs'], []),
+    rx: loadWithFallback('gt_rx', ['glucotrack_rx'], []),
+    combos: loadWithFallback('gt_combos', ['glucotrack_combos'], []),
+    foods: mergeDefaultFoods(loadWithFallback('gt_foods', ['glucotrack_foods'], null)),
+    settings: Object.assign({}, DEFAULT_SETTINGS, loadWithFallback('gt_set', ['glucotrack_settings', 'gt_settings'], {}))
+  };
+
+  let plate = [];
+  let selectedSite = '';
+  let currentTab = 'today';
+  let activeDrawerView = null;
+  let archiveRange = 7;
+
+  // Rescue Timer State
+  let timerSeconds = 900; // 15:00
+  let timerInterval = null;
+
+  function persist(key, data) {
+    try { localStorage.setItem(key, JSON.stringify(data)); } catch (e) { showToast('Storage full — export a JSON backup.'); }
+  }
+
+  // ==================== DATE & FORMAT HELPERS ====================
+  function localDateKey(dt) {
+    const d = dt ? new Date(dt) : new Date();
+    if (isNaN(d)) return new Date().toISOString().slice(0, 10);
+    const y = d.getFullYear();
+    const m = String(d.getMonth() + 1).padStart(2, '0');
+    const day = String(d.getDate()).padStart(2, '0');
+    return `${y}-${m}-${day}`;
+  }
+
+  function localTimeInput(dt) {
+    const d = dt ? new Date(dt) : new Date();
+    return `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+  }
+
+  function fmtTime(ts) {
+    const d = new Date(ts);
+    if (isNaN(d)) return '--';
+    return d.toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', hour12: true });
+  }
+
+  function fmtDateNice(dk) {
+    const parts = dk.split('-');
+    if (parts.length !== 3) return dk;
+    const d = new Date(Number(parts[0]), Number(parts[1]) - 1, Number(parts[2]));
+    const today = localDateKey();
+    const yest = localDateKey(Date.now() - 86400000);
+    const prefix = dk === today ? 'Today • ' : (dk === yest ? 'Yesterday • ' : '');
+    return prefix + d.toLocaleDateString('en-IN', { weekday: 'short', day: '2-digit', month: 'short', year: 'numeric' });
+  }
+
+  function fmtGlucose(mgdl) {
+    const n = Number(mgdl);
+    if (!n) return '--';
+    if (state.settings.unit === 'mmol/L') return (n / 18).toFixed(1);
+    return String(Math.round(n));
+  }
+
+  function escHtml(s) {
+    return String(s == null ? '' : s)
+      .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+  }
+
+  // Convert ANY meal log (array OR old '+' joined string) into vertical bulleted HTML list
+  function renderMealBulletsHtml(log) {
+    let items = [];
+    if (Array.isArray(log.items) && log.items.length) {
+      items = log.items.map(it => {
+        const qtyStr = it.qty && Number(it.qty) !== 1 ? ` <strong>(${it.qty}x)</strong>` : '';
+        const carbStr = it.carbs != null ? ` <span style="color:var(--muted);font-size:12px;">• ${Math.round(Number(it.carbs) * (Number(it.qty) || 1))}g C</span>` : '';
+        return `${escHtml(it.name)}${qtyStr}${carbStr}`;
+      });
+    } else {
+      const raw = String(log.mealName || log.desc || log.title || 'Meal');
+      items = raw.split(/\s*\+\s*|\n/).map(s => s.trim()).filter(Boolean).map(p => escHtml(p));
+    }
+    if (!items.length) items = ['Meal logged'];
+    return `<ul class="meal-bullets">${items.map(li => `<li>${li}</li>`).join('')}</ul>`;
+  }
+
+  function showToast(msg) {
+    const el = document.getElementById('toast');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.add('show');
+    clearTimeout(el._t);
+    el._t = setTimeout(() => el.classList.remove('show'), 2600);
+  }
+
+  // ==================== NAVIGATION & SIDEBAR DRAWER ====================
+  window.switchTab = function(tab) {
+    activeDrawerView = null;
+    currentTab = tab;
+    document.querySelectorAll('.drawer-view').forEach(v => v.classList.remove('active'));
+    document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
+    const target = document.getElementById('tab-' + tab);
+    if (target) target.classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
+
+    if (tab === 'today') renderToday();
+    if (tab === 'track') renderTrack();
+    if (tab === 'care') renderCare();
+    if (tab === 'insights') renderInsights();
+    if (tab === 'reports') renderLogHistory();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  window.openDrawer = function() {
+    document.getElementById('drawerBackdrop').classList.add('open');
+    document.getElementById('sidebarDrawer').classList.add('open');
+    updateOnlineBadge();
+  };
+
+  window.closeDrawer = function() {
+    document.getElementById('drawerBackdrop').classList.remove('open');
+    document.getElementById('sidebarDrawer').classList.remove('open');
+  };
+
+  window.openDrawerView = function(viewName) {
+    closeDrawer();
+    activeDrawerView = viewName;
+    document.querySelectorAll('.tab-view').forEach(v => v.classList.remove('active'));
+    document.querySelectorAll('.drawer-view').forEach(v => v.classList.remove('active'));
+    const el = document.getElementById('view-' + viewName);
+    if (el) el.classList.add('active');
+    document.querySelectorAll('.nav-item').forEach(b => b.classList.remove('active'));
+
+    if (viewName === 'archive') renderArchive();
+    if (viewName === 'labs') renderLabs();
+    if (viewName === 'foods') renderFoodDatabaseList();
+    if (viewName === 'clinic') renderClinicMode();
+    if (viewName === 'settings') populateSettingsForm();
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  window.closeDrawerView = function() {
+    switchTab(currentTab || 'today');
+  };
+
+  window.quickTrack = function(seg, presetContext) {
+    switchTab('track');
+    switchTrackSeg(seg);
+    if (seg === 'glucose' && presetContext) {
+      const ctxEl = document.getElementById('gContext');
+      if (ctxEl) ctxEl.value = presetContext;
+    }
+  };
+
+  window.switchTrackSeg = function(seg) {
+    document.querySelectorAll('.seg-btn').forEach(b => b.classList.toggle('active', b.dataset.seg === seg));
+    ['glucose', 'meal', 'med', 'vitals'].forEach(s => {
+      const el = document.getElementById('seg-' + s);
+      if (el) el.style.display = s === seg ? 'block' : 'none';
+    });
+    if (seg === 'med') renderMedTrackControls();
+    if (seg === 'meal') renderSavedCombosBar();
+  };
+
+  window.toggleChip = function(btn) { btn.classList.toggle('active'); };
+
+  // ==================== CANVAS LINE CHART HELPER ====================
+  function drawGlucoseChart(canvasId, readings, emptyText, isSingleDay) {
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return;
+    const dpr = window.devicePixelRatio || 1;
+    const rect = canvas.getBoundingClientRect();
+    const w = Math.max(280, rect.width || 320);
+    const h = 210;
+    canvas.width = w * dpr;
+    canvas.height = h * dpr;
+    const ctx = canvas.getContext('2d');
+    ctx.scale(dpr, dpr);
+
+    // Background
+    ctx.fillStyle = '#F7F3EC';
+    ctx.fillRect(0, 0, w, h);
+
+    const lowT = Number(state.settings.low || 70);
+    const highT = Number(state.settings.high || 180);
+    const padL = 38, padR = 14, padT = 16, padB = 26;
+    const pw = w - padL - padR, ph = h - padT - padB;
+
+    if (!readings.length) {
+      ctx.fillStyle = '#7A6355';
+      ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(emptyText || 'No glucose readings yet', w / 2, h / 2);
+      return;
+    }
+
+    const sorted = readings.slice().sort((a, b) => new Date(a.ts) - new Date(b.ts));
+    const vals = sorted.map(r => Number(r.val));
+    const maxV = Math.max(220, ...vals.map(v => v + 20));
+    const minV = 40;
+    const mapY = v => padT + ph - ((Math.min(maxV, Math.max(minV, v)) - minV) / (maxV - minV)) * ph;
+
+    // Green target band
+    const yHigh = mapY(highT);
+    const yLow = mapY(lowT);
+    ctx.fillStyle = 'rgba(46, 111, 78, 0.13)';
+    ctx.fillRect(padL, yHigh, pw, Math.max(2, yLow - yHigh));
+
+    // Horizontal grid lines
+    ctx.strokeStyle = '#E6DEC9';
+    ctx.lineWidth = 1;
+    ctx.fillStyle = '#7A6355';
+    ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'right';
+    [50, lowT, 140, highT, 240].filter(v => v <= maxV).forEach(v => {
+      const y = mapY(v);
+      ctx.beginPath(); ctx.moveTo(padL, y); ctx.lineTo(w - padR, y); ctx.stroke();
+      ctx.fillText(fmtGlucose(v), padL - 6, y + 3);
+    });
+
+    const pts = sorted.map((r, i) => {
+      const x = sorted.length === 1 ? padL + pw / 2 : padL + (i / (sorted.length - 1)) * pw;
+      const y = mapY(Number(r.val));
+      const lbl = isSingleDay ? fmtTime(r.ts) : localDateKey(r.ts).slice(5);
+      return { x, y, v: Number(r.val), lbl };
+    });
+
+    // Trend line
+    if (pts.length > 1) {
+      ctx.strokeStyle = '#6B4226';
+      ctx.lineWidth = 2.4;
+      ctx.lineJoin = 'round';
+      ctx.beginPath();
+      ctx.moveTo(pts[0].x, pts[0].y);
+      for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i].x, pts[i].y);
+      ctx.stroke();
+    }
+
+    // Points + values
+    pts.forEach((p, idx) => {
+      ctx.fillStyle = p.v < lowT ? '#B4232C' : (p.v > highT ? '#B26A1E' : '#2E6F4E');
+      ctx.beginPath();
+      ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.strokeStyle = '#FFFDF9';
+      ctx.lineWidth = 1.5;
+      ctx.stroke();
+
+      if (pts.length <= 8 || idx === 0 || idx === pts.length - 1) {
+        ctx.fillStyle = '#362218';
+        ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
+        ctx.textAlign = 'center';
+        ctx.fillText(fmtGlucose(p.v), p.x, p.y - 8);
+      }
+    });
+
+    // X-axis labels
+    ctx.fillStyle = '#7A6355';
+    ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
+    ctx.textAlign = 'left';
+    ctx.fillText(pts[0].lbl, padL, h - 8);
+    if (pts.length > 1) {
+      ctx.textAlign = 'right';
+      ctx.fillText(pts[pts.length - 1].lbl, w - padR, h - 8);
+    }
+  }
+
+  // ==================== TAB 1: TODAY RENDER ====================
+  function renderToday() {
+    const lowT = Number(state.settings.low || 70);
+    const highT = Number(state.settings.high || 180);
+    const unit = state.settings.unit || 'mg/dL';
+    const todayKey = localDateKey();
+
+    // Active Day Mode pill
+    const pill = document.getElementById('modePill');
+    if (state.settings.dayMode) {
+      pill.textContent = state.settings.dayMode === 'Sick Day' ? '🤒 Sick Day' : '✈️ Travel';
+      pill.classList.add('active');
+    } else {
+      pill.classList.remove('active');
+    }
+
+    // All glucose logs sorted newest first
+    const gAll = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0)
+      .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+
+    const latest = gAll[0];
+    document.getElementById('heroUnit').textContent = unit;
+    const hypoBanner = document.getElementById('hypoBanner');
+
+    if (latest) {
+      const v = Number(latest.val);
+      document.getElementById('heroGlucose').textContent = fmtGlucose(v);
+      const badge = document.getElementById('heroStatusBadge');
+      if (v < lowT) {
+        badge.className = 'badge badge-crimson';
+        badge.textContent = 'Low • Take Action';
+        hypoBanner.classList.add('show');
+        document.getElementById('hypoBannerSub').textContent =
+          `Latest reading: ${fmtGlucose(v)} ${unit} (${fmtTime(latest.ts)}). Tap for 15-15 Timer & packed rescue options.`;
+      } else if (v > highT) {
+        badge.className = 'badge badge-amber';
+        badge.textContent = 'Above Target';
+        hypoBanner.classList.remove('show');
+      } else {
+        badge.className = 'badge badge-green';
+        badge.textContent = 'In Range';
+        hypoBanner.classList.remove('show');
+      }
+      document.getElementById('heroMeta').textContent =
+        `${latest.context || 'Reading'} • ${fmtDateNice(localDateKey(latest.ts))} at ${fmtTime(latest.ts)}`;
+    } else {
+      document.getElementById('heroGlucose').textContent = '--';
+      document.getElementById('heroStatusBadge').className = 'badge badge-oat';
+      document.getElementById('heroStatusBadge').textContent = 'No readings yet';
+      document.getElementById('heroMeta').textContent = 'Tap "+ Glucose" below to log your first reading.';
+      hypoBanner.classList.remove('show');
+    }
+
+    // Low Stock Alert Banner
+    const lowStockMeds = state.meds.filter(m => {
+      if (m.stock == null || m.stock === '') return false;
+      const st = Number(m.stock);
+      return m.type === 'insulin' ? st <= 1 : st <= 5;
+    });
+    const stockBanner = document.getElementById('stockBanner');
+    if (lowStockMeds.length) {
+      stockBanner.classList.add('show');
+      stockBanner.innerHTML = '⚠️ Low Stock Refill Alert: ' + lowStockMeds.map(m =>
+        `<strong>${escHtml(m.name)}</strong> (${m.stock} ${escHtml(m.stockUnit || 'left')})`
+      ).join(', ');
+    } else {
+      stockBanner.classList.remove('show');
+    }
+
+    // 30-Day Est HbA1c & TIR
+    const cutoff30 = Date.now() - 30 * 86400000;
+    const g30 = gAll.filter(l => new Date(l.ts).getTime() >= cutoff30);
+    if (g30.length) {
+      const avg = g30.reduce((s, l) => s + Number(l.val), 0) / g30.length;
+      const a1c = (avg + 46.7) / 28.7;
+      const tir = Math.round((g30.filter(l => Number(l.val) >= lowT && Number(l.val) <= highT).length / g30.length) * 100);
+      document.getElementById('kpiA1c').textContent = a1c.toFixed(1) + '%';
+      document.getElementById('kpiTir').textContent = `TIR: ${tir}% (${g30.length} logs)`;
+    } else {
+      document.getElementById('kpiA1c').textContent = '--';
+      document.getElementById('kpiTir').textContent = 'TIR: --';
+    }
+
+    // Next Due Med KPI
+    if (state.meds.length) {
+      const m0 = state.meds[0];
+      document.getElementById('kpiNextMed').textContent = m0.name;
+      document.getElementById('kpiNextMedTime').textContent = `${m0.dose || ''} • ${m0.times || 'Daily'}`;
+    } else {
+      document.getElementById('kpiNextMed').textContent = 'None set';
+      document.getElementById('kpiNextMedTime').textContent = 'Add in Care tab';
+    }
+
+    // 1-DAY-ONLY TODAY GLUCOSE CURVE
+    const todayGlucose = gAll.filter(l => localDateKey(l.ts) === todayKey);
+    document.getElementById('todayCurveSub').textContent =
+      `${todayGlucose.length} reading${todayGlucose.length === 1 ? '' : 's'} logged today (${todayKey})`;
+    drawGlucoseChart('todayCurveCanvas', todayGlucose, 'No glucose readings logged today yet', true);
+
+    // Today's Meals (Vertical Bulleted Lists)
+    const todayMeals = state.logs.filter(l => l.type === 'meal' && localDateKey(l.ts) === todayKey)
+      .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    document.getElementById('todayMealsCount').textContent = todayMeals.length;
+    const mBox = document.getElementById('todayMealsList');
+    if (!todayMeals.length) {
+      mBox.innerHTML = '<div class="empty-state">No meals logged today.</div>';
+    } else {
+      mBox.innerHTML = todayMeals.map(m => {
+        const tier = window.gtCarbTier(m.carbs);
+        return `<div class="log-row">
+          <div class="log-row-top">
+            <strong>${escHtml(m.slot || 'Meal')} • ${fmtTime(m.ts)}</strong>
+            <span class="badge ${tier.cls}">${Math.round(Number(m.carbs || 0))}g Carbs</span>
+          </div>
+          ${renderMealBulletsHtml(m)}
+          ${m.cal ? `<div class="card-sub">${Math.round(Number(m.cal))} kcal${m.notes ? ' • ' + escHtml(m.notes) : ''}</div>` : ''}
+        </div>`;
+      }).join('');
+    }
+
+    // Today's Meds
+    const todayMeds = state.logs.filter(l => l.type === 'med' && localDateKey(l.ts) === todayKey)
+      .sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    document.getElementById('todayMedsCount').textContent = todayMeds.length;
+    const medBox = document.getElementById('todayMedsList');
+    if (!todayMeds.length) {
+      medBox.innerHTML = '<div class="empty-state">No medications logged today.</div>';
+    } else {
+      medBox.innerHTML = todayMeds.map(m => `<div class="log-row">
+        <div class="log-row-top">
+          <strong>${escHtml(m.medName || m.name || 'Medication')}</strong>
+          <span class="badge badge-oat">${escHtml(m.dose || '')}</span>
+        </div>
+        <div class="card-sub">${fmtTime(m.ts)}${m.site ? ' • Site: ' + escHtml(m.site) : ''}${m.notes ? ' • ' + escHtml(m.notes) : ''}</div>
+      </div>`).join('');
+    }
+  }
+
+  // ==================== TAB 2: TRACK ====================
+  function renderTrack() {
+    const today = localDateKey();
+    const nowTime = localTimeInput();
+    ['gDate', 'mDate', 'medDate', 'vDate'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && !el.value) el.value = today;
+    });
+    ['gTime', 'mTime', 'medTime'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el && !el.value) el.value = nowTime;
+    });
+    document.querySelectorAll('.unit-lbl').forEach(el => el.textContent = state.settings.unit || 'mg/dL');
+    renderPlate();
+    renderSavedCombosBar();
+    renderMedTrackControls();
+  }
+
+  window.saveGlucoseLog = function() {
+    let rawVal = parseFloat(document.getElementById('gVal').value);
+    if (!rawVal || rawVal <= 0) return showToast('Enter a valid glucose reading.');
+    // Store internally in mg/dL
+    const mgdl = state.settings.unit === 'mmol/L' ? Math.round(rawVal * 18) : Math.round(rawVal);
+    const d = document.getElementById('gDate').value || localDateKey();
+    const t = document.getElementById('gTime').value || localTimeInput();
+    const tags = Array.from(document.querySelectorAll('#gTags .chip.active')).map(c => c.textContent);
+    if (state.settings.dayMode && !tags.includes(state.settings.dayMode)) tags.push(state.settings.dayMode);
+
+    const entry = {
+      id: 'g_' + Date.now(),
+      type: 'glucose',
+      val: mgdl,
+      context: document.getElementById('gContext').value,
+      tags,
+      notes: document.getElementById('gNotes').value.trim(),
+      ts: new Date(`${d}T${t}:00`).toISOString()
+    };
+    state.logs.push(entry);
+    persist('gt_logs', state.logs);
+
+    document.getElementById('gVal').value = '';
+    document.getElementById('gNotes').value = '';
+    document.querySelectorAll('#gTags .chip.active').forEach(c => c.classList.remove('active'));
+
+    if (mgdl < Number(state.settings.low || 70)) {
+      showToast('🚨 Low sugar logged! Opening Rescue Guide...');
+      openDrawerView('rescue');
+    } else {
+      showToast('Glucose reading saved.');
+      switchTab('today');
+    }
+  };
+
+  // Meal Search + Opt-In Online Lookup
+  window.onMealSearchInput = function() {
+    const q = document.getElementById('mealSearchInput').value.trim().toLowerCase();
+    const resBox = document.getElementById('mealSearchResults');
+    const onlinePrompt = document.getElementById('onlineLookupPrompt');
+    const onlineRes = document.getElementById('onlineSearchResults');
+    onlineRes.innerHTML = '';
+
+    if (q.length < 2) {
+      resBox.style.display = 'none';
+      onlinePrompt.classList.remove('show');
+      return;
+    }
+
+    const matches = state.foods.filter(f => (f.name || '').toLowerCase().includes(q)).slice(0, 12);
+    if (matches.length) {
+      resBox.style.display = 'block';
+      resBox.innerHTML = matches.map(f => {
+        const tier = window.gtCarbTier(f.carbs);
+        return `<div class="search-row" onclick="addFoodToPlate('${escHtml(f.id)}')">
+          <div>
+            <div style="font-weight:700;font-size:14px;">${escHtml(f.name)}</div>
+            <div style="font-size:12px;color:var(--muted);">${escHtml(f.serving || '1 serving')} • ${f.cal || 0} kcal • ${f.carbs || 0}g C</div>
+          </div>
+          <span class="badge ${tier.cls}">+ Add</span>
+        </div>`;
+      }).join('');
+      onlinePrompt.classList.remove('show');
+    } else {
+      resBox.style.display = 'none';
+      if (navigator.onLine) {
+        onlinePrompt.classList.add('show');
+      } else {
+        onlinePrompt.classList.remove('show');
+      }
+    }
+  };
+
+  window.runOnlineFoodSearch = async function() {
+    const q = document.getElementById('mealSearchInput').value.trim();
+    const out = document.getElementById('onlineSearchResults');
+    if (!q) return;
+    if (!navigator.onLine) {
+      out.innerHTML = '<div class="card-sub">You are offline. Use Scan Label or Add Manually.</div>';
+      return;
+    }
+    out.innerHTML = '<div class="card-sub">Searching Open Food Facts...</div>';
+    try {
+      const url = `https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=5`;
+      const resp = await fetch(url);
+      const data = await resp.json();
+      const prods = (data.products || []).filter(p => p.product_name && p.nutriments).slice(0, 5);
+      if (!prods.length) {
+        out.innerHTML = '<div class="card-sub">No close matches found online. Tap "Scan Label / Add Manually" above.</div>';
+        return;
+      }
+      window._gtOnlineResults = prods.map((p, idx) => {
+        const n = p.nutriments || {};
+        return {
+          id: 'web_' + Date.now() + '_' + idx,
+          name: p.product_name + (p.brands ? ` (${p.brands.split(',')[0]})` : ''),
+          serving: p.serving_size || '100g',
+          cal: Math.round(n['energy-kcal_serving'] || n['energy-kcal_100g'] || 0),
+          carbs: Number((n.carbohydrates_serving || n.carbohydrates_100g || 0).toFixed(1)),
+          pro: Number((n.proteins_serving || n.proteins_100g || 0).toFixed(1)),
+          fat: Number((n.fat_serving || n.fat_100g || 0).toFixed(1)),
+          fib: Number((n.fiber_serving || n.fiber_100g || 0).toFixed(1))
+        };
+      });
+      out.innerHTML = window._gtOnlineResults.map((item, i) => `
+        <div class="search-row" style="background:var(--surface);border-radius:10px;margin-top:6px;border:1px solid var(--border);">
+          <div>
+            <div style="font-weight:700;font-size:13.5px;">${escHtml(item.name)}</div>
+            <div style="font-size:12px;color:var(--muted);">${escHtml(item.serving)} • ${item.cal} kcal • ${item.carbs}g Carbs</div>
+          </div>
+          <button type="button" class="btn btn-sm" onclick="pickOnlineFood(${i})">Use &amp; Save</button>
+        </div>`).join('');
+    } catch (e) {
+      out.innerHTML = '<div class="card-sub">Online lookup failed. Please add manually.</div>';
+    }
+  };
+
+  window.pickOnlineFood = function(idx) {
+    const item = (window._gtOnlineResults || [])[idx];
+    if (!item) return;
+    state.foods.unshift(item);
+    persist('gt_foods', state.foods);
+    addFoodToPlate(item.id);
+    document.getElementById('onlineLookupPrompt').classList.remove('show');
+    showToast('Added to plate & saved to offline food DB.');
+  };
+
+  window.addFoodToPlate = function(foodId) {
+    const f = state.foods.find(x => x.id === foodId);
+    if (!f) return;
+    plate.push({
+      id: f.id,
+      name: f.name,
+      serving: f.serving || '1 serving',
+      qty: 1,
+      cal: Number(f.cal || 0),
+      carbs: Number(f.carbs || 0),
+      pro: Number(f.pro || 0),
+      fat: Number(f.fat || 0)
+    });
+    document.getElementById('mealSearchInput').value = '';
+    document.getElementById('mealSearchResults').style.display = 'none';
+    renderPlate();
+  };
+
+  window.updatePlateQty = function(idx, val) {
+    if (!plate[idx]) return;
+    plate[idx].qty = parseFloat(val) || 1;
+    renderPlate();
+  };
+
+  window.removePlateItem = function(idx) {
+    plate.splice(idx, 1);
+    renderPlate();
+  };
+
+  function renderPlate() {
+    const box = document.getElementById('plateItemsList');
+    const totEl = document.getElementById('plateTotals');
+    if (!plate.length) {
+      box.innerHTML = '<div class="empty-state" style="padding:12px;">Search and tap foods above to build your meal plate.</div>';
+      totEl.textContent = '';
+      return;
+    }
+    const opts = window.GT_PORTION_OPTIONS || [0.5, 1, 1.5, 2, 2.5, 3, 4, 5, 6, 7, 8, 9, 10];
+    let tCal = 0, tCarb = 0, tPro = 0, tFat = 0;
+
+    box.innerHTML = plate.map((it, i) => {
+      const q = Number(it.qty || 1);
+      const c = Math.round(it.carbs * q * 10) / 10;
+      const kcal = Math.round(it.cal * q);
+      tCal += kcal; tCarb += c; tPro += it.pro * q; tFat += it.fat * q;
+
+      const optionsHtml = opts.map(o =>
+        `<option value="${o}" ${Number(o) === q ? 'selected' : ''}>${o}x</option>`
+      ).join('');
+
+      return `<div class="plate-item">
+        <div class="plate-item-info">
+          <div class="plate-item-title">• ${escHtml(it.name)}</div>
+          <div class="plate-item-macros">${escHtml(it.serving)} • ${c}g C • ${kcal} kcal</div>
+        </div>
+        <select class="portion-select" aria-label="Portion multiplier" onchange="updatePlateQty(${i}, this.value)">
+          ${optionsHtml}
+        </select>
+        <button type="button" class="icon-btn" style="width:34px;height:34px;font-size:14px;" onclick="removePlateItem(${i})" title="Remove">✕</button>
+      </div>`;
+    }).join('');
+
+    const tier = window.gtCarbTier(tCarb);
+    totEl.innerHTML = `Total: ${Math.round(tCarb)}g Carbs • ${Math.round(tCal)} kcal • ${Math.round(tPro)}g P • ${Math.round(tFat)}g F <span class="badge ${tier.cls}" style="margin-left:6px;">${tier.label}</span>`;
+  }
+
+  window.saveMealLog = function() {
+    if (!plate.length) return showToast('Add at least one food item to your plate.');
+    const d = document.getElementById('mDate').value || localDateKey();
+    const t = document.getElementById('mTime').value || localTimeInput();
+    const tCarb = plate.reduce((s, it) => s + it.carbs * it.qty, 0);
+    const tCal = plate.reduce((s, it) => s + it.cal * it.qty, 0);
+
+    const entry = {
+      id: 'm_' + Date.now(),
+      type: 'meal',
+      slot: document.getElementById('mealSlot').value,
+      items: plate.map(it => Object.assign({}, it)),
+      carbs: Math.round(tCarb * 10) / 10,
+      cal: Math.round(tCal),
+      tags: state.settings.dayMode ? [state.settings.dayMode] : [],
+      notes: document.getElementById('mNotes').value.trim(),
+      ts: new Date(`${d}T${t}:00`).toISOString()
+    };
+    state.logs.push(entry);
+    persist('gt_logs', state.logs);
+    plate = [];
+    document.getElementById('mNotes').value = '';
+    renderPlate();
+    showToast('Meal logged.');
+    switchTab('today');
+  };
+
+  window.saveCurrentPlateAsCombo = function() {
+    if (!plate.length) return showToast('Add items to your plate first.');
+    const name = prompt('Name this combo meal (e.g. "2 Roti + Dal + Curd"):');
+    if (!name || !name.trim()) return;
+    state.combos.push({ id: 'cb_' + Date.now(), name: name.trim(), items: plate.map(x => Object.assign({}, x)) });
+    persist('gt_combos', state.combos);
+    renderSavedCombosBar();
+    showToast('Combo meal saved!');
+  };
+
+  window.loadComboToPlate = function(id) {
+    const cb = state.combos.find(c => c.id === id);
+    if (!cb) return;
+    plate = cb.items.map(x => Object.assign({}, x));
+    renderPlate();
+    showToast(`Loaded "${cb.name}"`);
+  };
+
+  function renderSavedCombosBar() {
+    const bar = document.getElementById('savedCombosBar');
+    const chips = document.getElementById('savedCombosChips');
+    if (!state.combos.length) { bar.style.display = 'none'; return; }
+    bar.style.display = 'block';
+    chips.innerHTML = state.combos.map(c =>
+      `<button type="button" class="chip" onclick="loadComboToPlate('${escHtml(c.id)}')">★ ${escHtml(c.name)}</button>`
+    ).join('');
+  }
+
+  // Med / Insulin Track & 12-Zone Site Rotation
+  function getLeastRecentlyUsedSite() {
+    const sites = window.GT_INJECTION_SITES || [];
+    const lastUsed = {};
+    sites.forEach(s => lastUsed[s] = 0);
+    state.logs.filter(l => l.type === 'med' && l.site).forEach(l => {
+      const t = new Date(l.ts).getTime() || 0;
+      if (lastUsed[l.site] != null && t > lastUsed[l.site]) lastUsed[l.site] = t;
+    });
+    return sites.slice().sort((a, b) => lastUsed[a] - lastUsed[b])[0] || sites[0];
+  }
+
+  function renderMedTrackControls() {
+    const sel = document.getElementById('medSelect');
+    sel.innerHTML = '<option value="">-- Custom / One-Time Entry --</option>' +
+      state.meds.map((m, i) => `<option value="${i}">${escHtml(m.name)} (${escHtml(m.dose || '')})</option>`).join('');
+
+    const lru = getLeastRecentlyUsedSite();
+    const picker = document.getElementById('sitePicker');
+    picker.innerHTML = (window.GT_INJECTION_SITES || []).map(s => {
+      const isRec = s === lru;
+      const isAct = s === selectedSite;
+      return `<button type="button" class="chip ${isRec ? 'recommended' : ''} ${isAct ? 'active' : ''}" onclick="selectInjectionSite('${escHtml(s)}')">${escHtml(s)}</button>`;
+    }).join('');
+  }
+
+  window.onMedSelectChange = function() {
+    const idx = document.getElementById('medSelect').value;
+    if (idx === '') return;
+    const m = state.meds[Number(idx)];
+    if (!m) return;
+    document.getElementById('medCustomName').value = m.name || '';
+    document.getElementById('medDose').value = m.dose || '';
+  };
+
+  window.selectInjectionSite = function(site) {
+    selectedSite = selectedSite === site ? '' : site;
+    renderMedTrackControls();
+  };
+
+  window.saveMedLog = function() {
+    const name = document.getElementById('medCustomName').value.trim();
+    if (!name) return showToast('Enter medication or insulin name.');
+    const d = document.getElementById('medDate').value || localDateKey();
+    const t = document.getElementById('medTime').value || localTimeInput();
+
+    const entry = {
+      id: 'med_' + Date.now(),
+      type: 'med',
+      medName: name,
+      dose: document.getElementById('medDose').value.trim(),
+      site: selectedSite,
+      notes: document.getElementById('medNotes').value.trim(),
+      ts: new Date(`${d}T${t}:00`).toISOString()
+    };
+    state.logs.push(entry);
+    persist('gt_logs', state.logs);
+    selectedSite = '';
+    document.getElementById('medNotes').value = '';
+    showToast('Medication logged.');
+    switchTab('today');
+  };
+
+  window.saveVitalsLog = function() {
+    const bp = document.getElementById('vBP').value.trim();
+    const weight = document.getElementById('vWeight').value.trim();
+    const pulse = document.getElementById('vPulse').value.trim();
+    if (!bp && !weight && !pulse) return showToast('Enter at least one vital.');
+    const d = document.getElementById('vDate').value || localDateKey();
+    state.logs.push({
+      id: 'v_' + Date.now(),
+      type: 'vitals',
+      bp, weight, pulse,
+      notes: document.getElementById('vNotes').value.trim(),
+      ts: new Date(`${d}T${localTimeInput()}:00`).toISOString()
+    });
+    persist('gt_logs', state.logs);
+    ['vBP', 'vWeight', 'vPulse', 'vNotes'].forEach(id => document.getElementById(id).value = '');
+    showToast('Vitals saved.');
+    switchTab('today');
+  };
+
+  // ==================== TAB 3: CARE ====================
+  function renderCare() {
+    const box = document.getElementById('careRegimenList');
+    if (!state.meds.length) {
+      box.innerHTML = '<div class="empty-state">No active medications added yet. Expand "Add / Edit Medication" below.</div>';
+    } else {
+      box.innerHTML = state.meds.map((m, i) => `
+        <div class="log-row">
+          <div class="log-row-top">
+            <strong>${escHtml(m.name)}</strong>
+            <span class="badge badge-oat">${escHtml(m.dose || '-')}</span>
+          </div>
+          <div class="card-sub">${escHtml(m.times || 'Daily')} • Stock: ${m.stock != null ? escHtml(m.stock + ' ' + (m.stockUnit || '')) : 'Not tracked'}</div>
+          <div style="display:flex;gap:8px;margin-top:8px;">
+            <button class="btn btn-soft btn-sm" onclick="quickLogRegimenMed(${i})">✓ Mark Taken</button>
+            <button class="btn btn-outline btn-sm" onclick="deleteRegimenMed(${i})">Delete</button>
+          </div>
+        </div>`).join('');
+    }
+
+    const rxBox = document.getElementById('rxList');
+    if (!state.rx.length) {
+      rxBox.innerHTML = '<div class="empty-state" style="padding:10px;">No saved prescriptions.</div>';
+    } else {
+      rxBox.innerHTML = state.rx.map((r, i) => `
+        <div class="log-row">
+          <div class="log-row-top">
+            <strong>${escHtml(r.doctor || 'Prescription')}</strong>
+            <button class="btn btn-outline btn-sm" onclick="deleteRx(${i})">✕</button>
+          </div>
+          <div class="card-sub">${escHtml(r.notes || '')} • ${escHtml((r.date || '').slice(0, 10))}</div>
+        </div>`).join('');
+    }
+  }
+
+  window.addRegimenMed = function() {
+    const name = document.getElementById('regName').value.trim();
+    if (!name) return showToast('Enter medication name.');
+    state.meds.push({
+      id: 'rm_' + Date.now(),
+      name,
+      dose: document.getElementById('regDose').value.trim(),
+      type: document.getElementById('regType').value,
+      times: document.getElementById('regTimes').value.trim() || 'Daily',
+      stock: document.getElementById('regStock').value !== '' ? Number(document.getElementById('regStock').value) : null,
+      stockUnit: document.getElementById('regStockUnit').value.trim() || 'units'
+    });
+    persist('gt_meds', state.meds);
+    ['regName', 'regDose', 'regTimes', 'regStock', 'regStockUnit'].forEach(id => document.getElementById(id).value = '');
+    renderCare();
+    showToast('Saved to Active Regimen.');
+  };
+
+  window.quickLogRegimenMed = function(i) {
+    const m = state.meds[i];
+    if (!m) return;
+    state.logs.push({
+      id: 'med_' + Date.now(),
+      type: 'med',
+      medName: m.name,
+      dose: m.dose,
+      site: m.type === 'insulin' ? getLeastRecentlyUsedSite() : '',
+      notes: 'Marked taken from Care',
+      ts: new Date().toISOString()
+    });
+    persist('gt_logs', state.logs);
+    showToast(`Logged ${m.name}`);
+  };
+
+  window.deleteRegimenMed = function(i) {
+    if (!confirm('Remove this medication from your active regimen?')) return;
+    state.meds.splice(i, 1);
+    persist('gt_meds', state.meds);
+    renderCare();
+  };
+
+  window.savePrescription = function() {
+    const doctor = document.getElementById('rxDoctor').value.trim();
+    const notes = document.getElementById('rxNotes').value.trim();
+    if (!doctor && !notes) return showToast('Enter prescription details.');
+    state.rx.unshift({ id: 'rx_' + Date.now(), doctor, notes, date: localDateKey() });
+    persist('gt_rx', state.rx);
+    document.getElementById('rxDoctor').value = '';
+    document.getElementById('rxNotes').value = '';
+    renderCare();
+    showToast('Prescription saved.');
+  };
+
+  window.deleteRx = function(i) {
+    state.rx.splice(i, 1);
+    persist('gt_rx', state.rx);
+    renderCare();
+  };
+
+  window.exportScheduleICS = function() {
+    if (!state.meds.length) return showToast('Add medications first.');
+    let ics = 'BEGIN:VCALENDAR\nVERSION:2.0\nPRODID:-//GlucoTracx//MedSchedule//EN\n';
+    const dStr = localDateKey().replace(/-/g, '');
+    state.meds.forEach((m, idx) => {
+      ics += `BEGIN:VEVENT\nUID:gt-med-${idx}-${Date.now()}@glucotracx\nDTSTART:${dStr}T080000\nRRULE:FREQ=DAILY\nSUMMARY:${m.name} (${m.dose || ''})\nDESCRIPTION:Schedule: ${m.times || 'Daily'}\nEND:VEVENT\n`;
+    });
+    ics += 'END:VCALENDAR';
+    const blob = new Blob([ics], { type: 'text/calendar' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'GlucoTracx_MedSchedule.ics';
+    a.click();
+  };
+
+  // ==================== TAB 4: INSIGHTS ====================
+  function renderInsights() {
+    const lowT = Number(state.settings.low || 70);
+    const highT = Number(state.settings.high || 180);
+    const cutoff14 = Date.now() - 14 * 86400000;
+    const g14 = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0 && new Date(l.ts).getTime() >= cutoff14);
+    drawGlucoseChart('insightsCanvas', g14, 'No glucose logs in the last 14 days', false);
+
+    const tirBox = document.getElementById('insightsTirSummary');
+    if (g14.length) {
+      const inR = Math.round((g14.filter(l => l.val >= lowT && l.val <= highT).length / g14.length) * 100);
+      const lowP = Math.round((g14.filter(l => l.val < lowT).length / g14.length) * 100);
+      const highP = Math.max(0, 100 - inR - lowP);
+      tirBox.innerHTML = `<span class="badge badge-green">In Range: ${inR}%</span> <span class="badge badge-crimson">Low: ${lowP}%</span> <span class="badge badge-amber">High: ${highP}%</span>`;
+    } else {
+      tirBox.textContent = '';
+    }
+
+    // Pre-Meal -> Post-Meal Delta Pairing + Bulleted Meals
+    const meals = state.logs.filter(l => l.type === 'meal').sort((a, b) => new Date(b.ts) - new Date(a.ts)).slice(0, 12);
+    const gLogs = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0);
+    const deltaBox = document.getElementById('insightsMealDeltas');
+
+    if (!meals.length) {
+      deltaBox.innerHTML = '<div class="empty-state">Log meals and glucose readings to see pre→post meal impact.</div>';
+      return;
+    }
+
+    deltaBox.innerHTML = meals.map(m => {
+      const mt = new Date(m.ts).getTime();
+      const pre = gLogs.find(g => { const d = mt - new Date(g.ts).getTime(); return d >= 0 && d <= 90 * 60000; });
+      const post = gLogs.find(g => { const d = new Date(g.ts).getTime() - mt; return d >= 60 * 60000 && d <= 210 * 60000; });
+      let deltaBadge = '<span class="badge badge-oat">No paired post-meal reading</span>';
+      if (pre && post) {
+        const diff = Math.round(Number(post.val) - Number(pre.val));
+        const sign = diff >= 0 ? '+' : '';
+        const cls = diff > 60 ? 'badge-crimson' : (diff > 40 ? 'badge-amber' : 'badge-green');
+        deltaBadge = `<span class="badge ${cls}">Delta: ${sign}${diff} mg/dL (${pre.val} → ${post.val})</span>`;
+      } else if (post) {
+        deltaBadge = `<span class="badge badge-oat">Post-Meal: ${fmtGlucose(post.val)} ${state.settings.unit}</span>`;
+      }
+      return `<div class="log-row">
+        <div class="log-row-top">
+          <strong>${escHtml(m.slot || 'Meal')} • ${localDateKey(m.ts)} ${fmtTime(m.ts)}</strong>
+          ${deltaBadge}
+        </div>
+        ${renderMealBulletsHtml(m)}
+        <div class="card-sub">Total: ${Math.round(Number(m.carbs || 0))}g carbs • ${Math.round(Number(m.cal || 0))} kcal</div>
+      </div>`;
+    }).join('');
+  }
+
+  // ==================== TAB 5: REPORTS & DATE-WISE LOG HISTORY ====================
+  window.triggerPDFDownload = function() {
+    const range = document.getElementById('pdfRange').value;
+    if (typeof window.gtGeneratePDFReport !== 'function') return showToast('PDF module not loaded.');
+    window.gtGeneratePDFReport(state.logs, state.meds, state.labs, state.settings, range);
+    showToast('PDF Clinical Report downloaded!');
+  };
+
+  window.renderLogHistory = function() {
+    const filterType = document.getElementById('historyFilter').value;
+    const q = (document.getElementById('historySearch').value || '').trim().toLowerCase();
+    const box = document.getElementById('dateWiseHistoryContainer');
+
+    let list = state.logs.slice().sort((a, b) => new Date(b.ts) - new Date(a.ts));
+    if (filterType !== 'all') list = list.filter(l => l.type === filterType);
+    if (q) {
+      list = list.filter(l => JSON.stringify(l).toLowerCase().includes(q));
+    }
+
+    if (!list.length) {
+      box.innerHTML = '<div class="empty-state">No matching logs found.</div>';
+      return;
+    }
+
+    // Group date-wise
+    const groups = {};
+    list.forEach(l => {
+      const dk = localDateKey(l.ts);
+      if (!groups[dk]) groups[dk] = [];
+      groups[dk].push(l);
+    });
+
+    const lowT = Number(state.settings.low || 70);
+    const highT = Number(state.settings.high || 180);
+
+    box.innerHTML = Object.keys(groups).sort().reverse().map(dk => {
+      const dayItems = groups[dk];
+      const rowsHtml = dayItems.map(l => {
+        let body = '';
+        if (l.type === 'glucose') {
+          const v = Number(l.val);
+          const cls = v < lowT ? 'badge-crimson' : (v > highT ? 'badge-amber' : 'badge-green');
+          body = `<div class="log-row-top">
+            <div><span class="badge ${cls}">${fmtGlucose(v)} ${escHtml(state.settings.unit)}</span> <strong>${escHtml(l.context || 'Glucose')}</strong></div>
+            <span class="card-sub">${fmtTime(l.ts)}</span>
+          </div>`;
+        } else if (l.type === 'meal') {
+          const tier = window.gtCarbTier(l.carbs);
+          body = `<div class="log-row-top">
+            <div><span class="badge ${tier.cls}">MEAL • ${Math.round(Number(l.carbs || 0))}g C</span> <strong>${escHtml(l.slot || '')}</strong></div>
+            <span class="card-sub">${fmtTime(l.ts)}</span>
+          </div>
+          ${renderMealBulletsHtml(l)}`;
+        } else if (l.type === 'med') {
+          body = `<div class="log-row-top">
+            <div><span class="badge badge-oat">MED/INS</span> <strong>${escHtml(l.medName || l.name || 'Med')}</strong> (${escHtml(l.dose || '')})</div>
+            <span class="card-sub">${fmtTime(l.ts)}</span>
+          </div>
+          ${l.site ? `<div class="card-sub">Site: ${escHtml(l.site)}</div>` : ''}`;
+        } else {
+          body = `<div class="log-row-top">
+            <div><span class="badge badge-oat">VITALS</span> ${l.bp ? 'BP ' + escHtml(l.bp) : ''} ${l.weight ? '• ' + escHtml(l.weight) + 'kg' : ''} ${l.pulse ? '• HR ' + escHtml(l.pulse) : ''}</div>
+            <span class="card-sub">${fmtTime(l.ts)}</span>
+          </div>`;
+        }
+
+        const tagsHtml = Array.isArray(l.tags) && l.tags.length
+          ? `<div style="margin-top:5px;">${l.tags.map(t => `<span class="badge badge-oat" style="margin-right:4px;">${escHtml(t)}</span>`).join('')}</div>` : '';
+        const notesHtml = l.notes ? `<div class="card-sub" style="margin-top:4px;">${escHtml(l.notes)}</div>` : '';
+
+        return `<div class="log-row">
+          ${body}${tagsHtml}${notesHtml}
+          <div style="text-align:right;margin-top:4px;">
+            <button class="btn btn-outline btn-sm" style="padding:3px 8px;font-size:11px;" onclick="deleteLogEntry('${escHtml(l.id)}')">Delete</button>
+          </div>
+        </div>`;
+      }).join('');
+
+      return `<div class="date-group">
+        <div class="date-group-hdr">
+          <span>${fmtDateNice(dk)}</span>
+          <span class="badge badge-oat">${dayItems.length} ${dayItems.length === 1 ? 'log' : 'logs'}</span>
+        </div>
+        ${rowsHtml}
+      </div>`;
+    }).join('');
+  };
+
+  window.deleteLogEntry = function(id) {
+    if (!confirm('Delete this log entry?')) return;
+    state.logs = state.logs.filter(l => l.id !== id);
+    persist('gt_logs', state.logs);
+    renderLogHistory();
+    renderToday();
+    showToast('Log deleted.');
+  };
+
+  // ==================== SIDEBAR VIEW 1: 15-15 RESCUE TIMER ====================
+  function updateTimerDisplay() {
+    const mins = Math.floor(timerSeconds / 60);
+    const secs = timerSeconds % 60;
+    document.getElementById('rescueTimerDigits').textContent =
+      `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+    document.getElementById('rescueTimerBar').style.width = `${(timerSeconds / 900) * 100}%`;
+  }
+
+  window.toggleRescueTimer = function() {
+    const btn = document.getElementById('timerStartBtn');
+    if (timerInterval) {
+      clearInterval(timerInterval);
+      timerInterval = null;
+      btn.textContent = 'Resume Timer';
+    } else {
+      if (timerSeconds <= 0) timerSeconds = 900;
+      btn.textContent = 'Pause Timer';
+      timerInterval = setInterval(() => {
+        timerSeconds--;
+        updateTimerDisplay();
+        if (timerSeconds <= 0) {
+          clearInterval(timerInterval);
+          timerInterval = null;
+          btn.textContent = 'Start 15m Timer';
+          showToast('⏰ 15 minutes complete — re-check your glucose now!');
+        }
+      }, 1000);
+    }
+  };
+
+  window.resetRescueTimer = function() {
+    clearInterval(timerInterval);
+    timerInterval = null;
+    timerSeconds = 900;
+    document.getElementById('timerStartBtn').textContent = 'Start 15m Timer';
+    updateTimerDisplay();
+  };
+
+  // ==================== SIDEBAR VIEW 2: GLUCOSE ARCHIVE ====================
+  window.setArchiveRange = function(days, btn) {
+    archiveRange = days;
+    document.querySelectorAll('[data-arch]').forEach(b => b.classList.remove('active'));
+    if (btn) btn.classList.add('active');
+    renderArchive();
+  };
+
+  function renderArchive() {
+    const cutoff = archiveRange === 'all' ? 0 : Date.now() - Number(archiveRange) * 86400000;
+    const gList = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0 && new Date(l.ts).getTime() >= cutoff);
+    drawGlucoseChart('archiveCanvas', gList, 'No archived glucose readings in this range', false);
+
+    // Collapsible date-wise summaries
+    const groups = {};
+    state.logs.filter(l => new Date(l.ts).getTime() >= cutoff).forEach(l => {
+      const dk = localDateKey(l.ts);
+      if (!groups[dk]) groups[dk] = [];
+      groups[dk].push(l);
+    });
+    const box = document.getElementById('archiveDailySummaries');
+    const keys = Object.keys(groups).sort().reverse();
+    if (!keys.length) {
+      box.innerHTML = '<div class="empty-state">No archived days yet.</div>';
+      return;
+    }
+    box.innerHTML = keys.map(dk => {
+      const dayG = groups[dk].filter(l => l.type === 'glucose' && Number(l.val) > 0);
+      const dayM = groups[dk].filter(l => l.type === 'meal');
+      const avg = dayG.length ? Math.round(dayG.reduce((s, x) => s + Number(x.val), 0) / dayG.length) : null;
+      const minV = dayG.length ? Math.min(...dayG.map(x => Number(x.val))) : null;
+      const maxV = dayG.length ? Math.max(...dayG.map(x => Number(x.val))) : null;
+      return `<details class="acc">
+        <summary>${fmtDateNice(dk)} <span class="badge badge-oat">${avg ? 'Avg ' + fmtGlucose(avg) : dayM.length + ' meals'}</span></summary>
+        <div class="acc-body">
+          ${dayG.length ? `<div class="card-sub" style="margin-bottom:8px;">Glucose (${dayG.length}): Min ${fmtGlucose(minV)} • Avg ${fmtGlucose(avg)} • Max ${fmtGlucose(maxV)} ${escHtml(state.settings.unit)}</div>` : ''}
+          ${dayM.map(m => `<div style="margin-bottom:8px;"><strong>${escHtml(m.slot || 'Meal')} (${fmtTime(m.ts)}):</strong>${renderMealBulletsHtml(m)}</div>`).join('')}
+        </div>
+      </details>`;
+    }).join('');
+  }
+
+  // ==================== SIDEBAR VIEW 3: LAB REPORTS ====================
+  function renderLabs() {
+    const dEl = document.getElementById('labDate');
+    if (dEl && !dEl.value) dEl.value = localDateKey();
+    const box = document.getElementById('labsListContainer');
+    if (!state.labs.length) {
+      box.innerHTML = '<div class="empty-state">No lab reports stored yet. Add your HbA1c, KFT, Lipid Profile, or TSH above.</div>';
+      return;
+    }
+    box.innerHTML = state.labs.map((lb, i) => {
+      const cls = lb.status === 'High' || lb.status === 'Low' ? 'badge-crimson' : (lb.status === 'Borderline' ? 'badge-amber' : 'badge-green');
+      return `<div class="log-row">
+        <div class="log-row-top">
+          <strong>${escHtml(lb.name)}</strong>
+          <span class="badge ${cls}">${escHtml(lb.val)} ${escHtml(lb.unit || '')} • ${escHtml(lb.status || 'Normal')}</span>
+        </div>
+        <div class="log-row-top" style="margin-top:4px;">
+          <span class="card-sub">${escHtml((lb.date || '').slice(0, 10))}</span>
+          <button class="btn btn-outline btn-sm" style="padding:2px 8px;font-size:11px;" onclick="deleteLab(${i})">Delete</button>
+        </div>
+      </div>`;
+    }).join('');
+  }
+
+  window.saveLabResult = function() {
+    const name = document.getElementById('labName').value.trim();
+    const val = document.getElementById('labVal').value.trim();
+    if (!name || !val) return showToast('Enter biomarker name and value.');
+    state.labs.unshift({
+      id: 'lb_' + Date.now(),
+      name,
+      val,
+      unit: document.getElementById('labUnit').value.trim(),
+      date: document.getElementById('labDate').value || localDateKey(),
+      status: document.getElementById('labStatus').value
+    });
+    persist('gt_labs', state.labs);
+    ['labName', 'labVal', 'labUnit'].forEach(id => document.getElementById(id).value = '');
+    renderLabs();
+    showToast('Lab biomarker saved.');
+  };
+
+  window.deleteLab = function(i) {
+    if (!confirm('Delete this lab result?')) return;
+    state.labs.splice(i, 1);
+    persist('gt_labs', state.labs);
+    renderLabs();
+  };
+
+  // ==================== SIDEBAR VIEW 4: FOOD DATABASE & SCANNER ====================
+  window.renderFoodDatabaseList = function() {
+    const q = (document.getElementById('foodDbSearch').value || '').trim().toLowerCase();
+    const filtered = state.foods.filter(f => (f.name || '').toLowerCase().includes(q));
+    document.getElementById('foodDbCount').textContent = state.foods.length;
+    const box = document.getElementById('foodDbList');
+    if (!filtered.length) {
+      box.innerHTML = '<div class="empty-state">No foods match your filter.</div>';
+      return;
+    }
+    box.innerHTML = filtered.slice(0, 150).map(f => {
+      const tier = window.gtCarbTier(f.carbs);
+      return `<div class="plate-item">
+        <div class="plate-item-info">
+          <div class="plate-item-title">${escHtml(f.name)}</div>
+          <div class="plate-item-macros">${escHtml(f.serving || '1 serving')} • ${f.carbs || 0}g C • ${f.cal || 0} kcal • ${f.pro || 0}g P</div>
+        </div>
+        <span class="badge ${tier.cls}">${tier.label}</span>
+        <button class="btn btn-outline btn-sm" onclick="deleteFoodFromDb('${escHtml(f.id)}')">Delete</button>
+      </div>`;
+    }).join('');
+  };
+
+  window.addCustomFoodItem = function() {
+    const name = document.getElementById('cfName').value.trim();
+    if (!name) return showToast('Enter a food name.');
+    state.foods.unshift({
+      id: 'cf_' + Date.now(),
+      name,
+      serving: document.getElementById('cfServing').value.trim() || '1 serving',
+      carbs: parseFloat(document.getElementById('cfCarbs').value) || 0,
+      cal: parseFloat(document.getElementById('cfCal').value) || 0,
+      pro: parseFloat(document.getElementById('cfPro').value) || 0,
+      fat: parseFloat(document.getElementById('cfFat').value) || 0,
+      fib: 0
+    });
+    persist('gt_foods', state.foods);
+    ['cfName', 'cfServing', 'cfCarbs', 'cfCal', 'cfPro', 'cfFat'].forEach(id => document.getElementById(id).value = '');
+    renderFoodDatabaseList();
+    showToast('Food saved to offline database.');
+  };
+
+  window.deleteFoodFromDb = function(id) {
+    if (!confirm('Permanently delete this food item from your database?')) return;
+    state.foods = state.foods.filter(f => f.id !== id);
+    persist('gt_foods', state.foods);
+    renderFoodDatabaseList();
+    showToast('Food removed.');
+  };
+
+  window.handleNutritionLabelScan = async function(ev) {
+    const file = ev.target.files[0];
+    const msg = document.getElementById('scanStatusMsg');
+    if (!file) return;
+    if (!state.settings.apiKey || !navigator.onLine) {
+      msg.textContent = 'Add a Gemini API key in Settings (and be online) for automatic Vision extraction, or enter values manually below.';
+      return;
+    }
+    msg.textContent = 'Reading nutrition label...';
+    const reader = new FileReader();
+    reader.onload = async () => {
+      try {
+        const b64 = reader.result.split(',')[1];
+        const resp = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/gemini-2.0-flash:generateContent?key=${encodeURIComponent(state.settings.apiKey)}`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            contents: [{
+              parts: [
+                { text: 'Extract nutrition facts from this image/PDF as strict JSON with keys: name, serving, cal, carbs, pro, fat (numbers for macros). No markdown.' },
+                { inline_data: { mime_type: file.type || 'image/jpeg', data: b64 } }
+              ]
+            }]
+          })
+        });
+        const data = await resp.json();
+        const txt = (data.candidates?.[0]?.content?.parts?.[0]?.text || '').replace(/```json|```/g, '').trim();
+        const parsed = JSON.parse(txt);
+        document.getElementById('cfName').value = parsed.name || '';
+        document.getElementById('cfServing').value = parsed.serving || '1 serving';
+        document.getElementById('cfCal').value = parsed.cal || 0;
+        document.getElementById('cfCarbs').value = parsed.carbs || 0;
+        document.getElementById('cfPro').value = parsed.pro || 0;
+        document.getElementById('cfFat').value = parsed.fat || 0;
+        msg.textContent = 'Extracted! Review the pre-filled fields below and tap Save.';
+      } catch (e) {
+        msg.textContent = 'Could not auto-read label. Please fill fields manually below.';
+      }
+    };
+    reader.readAsDataURL(file);
+  };
+
+  // ==================== SIDEBAR VIEW 5: CLINIC MODE ====================
+  function renderClinicMode() {
+    const lowT = Number(state.settings.low || 70);
+    const highT = Number(state.settings.high || 180);
+    const gAll = state.logs.filter(l => l.type === 'glucose' && Number(l.val) > 0);
+    const statsFor = days => {
+      const cut = Date.now() - days * 86400000;
+      const arr = gAll.filter(l => new Date(l.ts).getTime() >= cut);
+      if (!arr.length) return { avg: '--', a1c: '--', tir: '--', n: 0 };
+      const avg = arr.reduce((s, x) => s + Number(x.val), 0) / arr.length;
+      const tir = Math.round((arr.filter(x => x.val >= lowT && x.val <= highT).length / arr.length) * 100);
+      return { avg: fmtGlucose(avg), a1c: ((avg + 46.7) / 28.7).toFixed(1) + '%', tir: tir + '%', n: arr.length };
+    };
+    const s14 = statsFor(14), s30 = statsFor(30), s90 = statsFor(90);
+    const latestA1c = state.labs.find(l => (l.name || '').toLowerCase().includes('hba1c'));
+
+    document.getElementById('clinicModeBody').innerHTML = `
+      <div class="card">
+        <h3 class="card-title" style="margin-bottom:10px;">Glycemic Summary (${escHtml(state.settings.unit)})</h3>
+        <table class="data-table">
+          <thead><tr><th>Window</th><th>Avg</th><th>Est. HbA1c</th><th>TIR (${lowT}-${highT})</th><th>Readings</th></tr></thead>
+          <tbody>
+            <tr><td><strong>14 Days</strong></td><td>${s14.avg}</td><td>${s14.a1c}</td><td>${s14.tir}</td><td>${s14.n}</td></tr>
+            <tr><td><strong>30 Days</strong></td><td>${s30.avg}</td><td>${s30.a1c}</td><td>${s30.tir}</td><td>${s30.n}</td></tr>
+            <tr><td><strong>90 Days</strong></td><td>${s90.avg}</td><td>${s90.a1c}</td><td>${s90.tir}</td><td>${s90.n}</td></tr>
+          </tbody>
+        </table>
+        <div class="card-sub" style="margin-top:8px;">Latest Lab HbA1c: <strong>${latestA1c ? escHtml(latestA1c.val + (latestA1c.unit || '%') + ' (' + (latestA1c.date || '').slice(0, 10) + ')') : 'Not recorded'}</strong></div>
+      </div>
+      <div class="card">
+        <h3 class="card-title" style="margin-bottom:8px;">Active Regimen</h3>
+        ${state.meds.length ? `<ul class="meal-bullets">${state.meds.map(m => `<li><strong>${escHtml(m.name)}</strong> — ${escHtml(m.dose || '-')} (${escHtml(m.times || 'Daily')})</li>`).join('')}</ul>` : '<div class="empty-state">No active medications listed.</div>'}
+      </div>`;
+  }
+
+  // ==================== SIDEBAR VIEW 6: BACKUP, RESTORE & SAFE RESET ====================
+  window.exportJSONBackup = function() {
+    const payload = {
+      app: 'GlucoTracx',
+      version: '2.5',
+      exportedAt: new Date().toISOString(),
+      gt_logs: state.logs,
+      gt_meds: state.meds,
+      gt_labs: state.labs,
+      gt_rx: state.rx,
+      gt_combos: state.combos,
+      gt_foods: state.foods,
+      gt_set: state.settings
+    };
+    const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `GlucoTracx_Backup_${localDateKey()}.json`;
+    a.click();
+    showToast('JSON Backup downloaded.');
+  };
+
+  window.exportCSVLogs = function() {
+    const rows = [['Date', 'Time', 'Type', 'Reading', 'Meal/Items', 'Carbs', 'Med/Dose', 'Site', 'Notes']];
+    state.logs.forEach(l => {
+      const mealTxt = Array.isArray(l.items) ? l.items.map(i => `${i.name} (${i.qty}x)`).join('; ') : (l.mealName || '');
+      rows.push([
+        localDateKey(l.ts), fmtTime(l.ts), l.type || '', l.val || '',
+        mealTxt, l.carbs || '', `${l.medName || ''} ${l.dose || ''}`.trim(), l.site || '', l.notes || ''
+      ]);
+    });
+    const csv = rows.map(r => r.map(v => `"${String(v).replace(/"/g, '""')}"`).join(',')).join('\n');
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([csv], { type: 'text/csv' }));
+    a.download = `GlucoTracx_Logs_${localDateKey()}.csv`;
+    a.click();
+    showToast('CSV exported.');
+  };
+
+  window.importJSONBackup = function(ev) {
+    const file = ev.target.files[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const d = JSON.parse(reader.result);
+        const logs = d.gt_logs || d.logs || [];
+        const meds = d.gt_meds || d.meds || [];
+        const labs = d.gt_labs || d.labs || [];
+        const rx = d.gt_rx || d.rx || [];
+        const combos = d.gt_combos || d.combos || [];
+        if (Array.isArray(logs)) { state.logs = logs.map(normalizeLog).filter(Boolean); persist('gt_logs', state.logs); }
+        if (Array.isArray(meds)) { state.meds = meds; persist('gt_meds', state.meds); }
+        if (Array.isArray(labs)) { state.labs = labs; persist('gt_labs', state.labs); }
+        if (Array.isArray(rx)) { state.rx = rx; persist('gt_rx', state.rx); }
+        if (Array.isArray(combos)) { state.combos = combos; persist('gt_combos', state.combos); }
+        if (Array.isArray(d.gt_foods) && d.gt_foods.length) { state.foods = d.gt_foods; persist('gt_foods', state.foods); }
+        if (d.gt_set) { state.settings = Object.assign({}, DEFAULT_SETTINGS, d.gt_set); persist('gt_set', state.settings); }
+        showToast('Backup restored successfully!');
+        switchTab('today');
+      } catch (e) {
+        showToast('Invalid JSON backup file.');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  window.openResetModal = function() {
+    document.getElementById('resetConfirmInput').value = '';
+    document.getElementById('resetModal').classList.add('open');
+  };
+  window.closeResetModal = function() {
+    document.getElementById('resetModal').classList.remove('open');
+  };
+  window.executeSafeReset = function() {
+    if (document.getElementById('resetConfirmInput').value.trim() !== 'RESET') {
+      return showToast('Please type RESET in capitals to confirm.');
+    }
+    state.logs = [];
+    state.meds = [];
+    state.labs = [];
+    state.rx = [];
+    state.combos = [];
+    state.settings = Object.assign({}, DEFAULT_SETTINGS);
+    persist('gt_logs', state.logs);
+    persist('gt_meds', state.meds);
+    persist('gt_labs', state.labs);
+    persist('gt_rx', state.rx);
+    persist('gt_combos', state.combos);
+    persist('gt_set', state.settings);
+    // Keep gt_foods intact!
+    closeResetModal();
+    showToast('Personal data erased. Offline food DB preserved.');
+    switchTab('today');
+  };
+
+  // ==================== SIDEBAR VIEW 7: SETTINGS ====================
+  function populateSettingsForm() {
+    document.getElementById('setLow').value = state.settings.low || 70;
+    document.getElementById('setHigh').value = state.settings.high || 180;
+    document.getElementById('setUnit').value = state.settings.unit || 'mg/dL';
+    document.getElementById('setDayMode').value = state.settings.dayMode || '';
+    document.getElementById('setApiKey').value = state.settings.apiKey || '';
+  }
+
+  window.saveSettingsForm = function() {
+    state.settings.low = Number(document.getElementById('setLow').value) || 70;
+    state.settings.high = Number(document.getElementById('setHigh').value) || 180;
+    state.settings.unit = document.getElementById('setUnit').value || 'mg/dL';
+    state.settings.dayMode = document.getElementById('setDayMode').value || '';
+    state.settings.apiKey = document.getElementById('setApiKey').value.trim();
+    persist('gt_set', state.settings);
+    showToast('Settings saved.');
+    switchTab('today');
+  };
+
+  window.loadSampleDemoData = function() {
+    if (state.logs.length && !confirm('You already have personal logs saved. Append sample entries for testing?')) return;
+    const now = Date.now();
+    const samples = [
+      { id: 's1_' + now, type: 'glucose', val: 108, context: 'Fasting', tags: [], ts: new Date(now - 6 * 3600000).toISOString() },
+      { id: 's2_' + now, type: 'meal', slot: 'Breakfast', items: [{ name: 'Poha (Kanda / Veg)', qty: 1, carbs: 35, cal: 210 }, { name: 'Boiled Egg (Whole)', qty: 2, carbs: 0.6, cal: 78 }], carbs: 36.2, cal: 366, ts: new Date(now - 5 * 3600000).toISOString() },
+      { id: 's3_' + now, type: 'glucose', val: 146, context: 'Post-Meal (2h)', tags: [], ts: new Date(now - 3 * 3600000).toISOString() },
+      { id: 's4_' + now, type: 'glucose', val: 64, context: 'Random', tags: ['Exercise'], notes: 'Felt slightly shaky after walk', ts: new Date(now - 15 * 60000).toISOString() },
+      { id: 's5_' + now, type: 'glucose', val: 122, context: 'Fasting', tags: [], ts: new Date(now - 28 * 3600000).toISOString() }
+    ];
+    state.logs.push(...samples);
+    persist('gt_logs', state.logs);
+    showToast('Sample data loaded.');
+    switchTab('today');
+  };
+
+  function updateOnlineBadge() {
+    const b = document.getElementById('onlineStatusBadge');
+    if (!b) return;
+    if (navigator.onLine) {
+      b.textContent = 'Online';
+      b.className = 'badge badge-green';
+    } else {
+      b.textContent = 'Offline';
+      b.className = 'badge badge-amber';
+    }
+  }
+
+  // ==================== BOOT ====================
+  window.addEventListener('online', updateOnlineBadge);
+  window.addEventListener('offline', updateOnlineBadge);
+  window.addEventListener('resize', () => {
+    if (activeDrawerView === 'archive') renderArchive();
+    else if (currentTab === 'today') renderToday();
+    else if (currentTab === 'insights') renderInsights();
+  });
+
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  }
+
+  renderToday();
+  updateTimerDisplay();
+  updateOnlineBadge();
+})();
