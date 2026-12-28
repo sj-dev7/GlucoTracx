@@ -31,6 +31,7 @@
       <span class="brand-title">GlucoTracx</span>
     </div>
     <div class="header-actions">
+      <button id="timerHeaderPill" class="timer-pill" onclick="openDrawerView('rescue')" title="20-Min Rescue Timer running"></button>
       <span id="modePill" class="mode-pill"></span>
       <button class="icon-btn" onclick="openDrawer()" aria-label="Open menu" title="Menu & Tools">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round">
@@ -142,7 +143,7 @@
               <option value="Post-Meal (2h)">Post-Meal (2h)</option>
               <option value="Bedtime">Bedtime</option>
               <option value="Random">Random</option>
-              <option value="Hypo Recheck">Hypo Recheck (15m)</option>
+              <option value="Hypo Recheck">Hypo Recheck (20m)</option>
             </select>
           </div>
         </div>
@@ -296,6 +297,10 @@
             <div class="form-group"><label>Current Stock</label><input type="number" id="regStock" placeholder="e.g. 3" /></div>
             <div class="form-group"><label>Stock Unit</label><input type="text" id="regStockUnit" placeholder="cartridges / days" /></div>
           </div>
+          <div class="form-group">
+            <label>Push Reminder Times (24h, comma-separated — optional)</label>
+            <input type="text" id="regReminderTimes" placeholder="e.g. 08:30, 13:30, 20:30 or 22:00" />
+          </div>
           <button class="btn btn-full" onclick="addRegimenMed()">Save to Active Regimen</button>
         </div>
       </details>
@@ -387,11 +392,11 @@
 
       <!-- Interactive 15-15 Countdown Timer -->
       <div class="timer-box">
-        <div class="hero-label" style="color:var(--crimson);">15-15 Rule Re-Check Timer</div>
-        <div id="rescueTimerDigits" class="timer-digits">15:00</div>
+        <div class="hero-label" style="color:var(--crimson);">20-Min Rescue Re-Check Timer</div>
+        <div id="rescueTimerDigits" class="timer-digits">20:00</div>
         <div class="timer-bar-bg"><div id="rescueTimerBar" class="timer-bar-fill"></div></div>
         <div style="display:flex;gap:8px;justify-content:center;flex-wrap:wrap;">
-          <button class="btn btn-danger btn-sm" id="timerStartBtn" onclick="toggleRescueTimer()">Start 15m Timer</button>
+          <button class="btn btn-danger btn-sm" id="timerStartBtn" onclick="toggleRescueTimer()">Start 20m Timer</button>
           <button class="btn btn-outline btn-sm" onclick="resetRescueTimer()">Reset</button>
           <button class="btn btn-soft btn-sm" onclick="closeDrawerView(); quickTrack('glucose', 'Hypo Recheck')">Log Recovery Reading</button>
         </div>
@@ -612,6 +617,25 @@
           <input type="password" id="setApiKey" placeholder="AIza..." />
         </div>
         <button class="btn btn-full" onclick="saveSettingsForm()">Save Preferences</button>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <h3 class="card-title">Push Notifications &amp; Med Reminders</h3>
+            <p class="card-sub">Alerts for 15-15 Rescue Timer &amp; scheduled medications</p>
+          </div>
+          <span id="notifPermBadge" class="badge badge-oat">Checking...</span>
+        </div>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-bottom:12px;">
+          <button type="button" class="btn btn-sm" onclick="requestNotifPermission()">🔔 Enable Notifications</button>
+          <button type="button" class="btn btn-outline btn-sm" onclick="sendTestNotification()">Send Test Alert</button>
+        </div>
+        <label style="display:flex;align-items:center;gap:8px;font-size:14px;font-weight:600;margin-bottom:12px;cursor:pointer;">
+          <input type="checkbox" id="setMedReminders" onchange="toggleMedReminders(this.checked)" style="width:auto;" />
+          Enable Medication Push Reminders
+        </label>
+        <div id="medReminderTimesList"></div>
       </div>
 
       <div class="card">

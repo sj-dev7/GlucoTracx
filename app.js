@@ -3,7 +3,7 @@
   'use strict';
 
   // ==================== STATE & SAFE MIGRATION ====================
-  const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '' };
+  const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '', medReminders: true };
 
   const DEFAULT_MEDS = [
     {
@@ -12,6 +12,8 @@
       dose: '16 U',
       type: 'insulin',
       times: '10:00 PM (Target: Night 80-120, Fasting 100-120; if night low, decrease by 1 U)',
+      reminderTimes: ['22:00'],
+      intervalDays: 1,
       stock: null,
       stockUnit: 'cartridges'
     },
@@ -21,6 +23,8 @@
       dose: '20 U / 20 U / 19 U',
       type: 'insulin',
       times: 'Breakfast 20 U, Lunch 20 U, Dinner 19 U (Increase by 2 U if glucose > 201 mg/dL)',
+      reminderTimes: ['08:30', '13:30', '20:30'],
+      intervalDays: 1,
       stock: null,
       stockUnit: 'cartridges'
     },
@@ -30,6 +34,8 @@
       dose: '1 Cap',
       type: 'oral',
       times: 'After Lunch (Alternate Days)',
+      reminderTimes: ['14:00'],
+      intervalDays: 2,
       stock: null,
       stockUnit: 'days'
     },
@@ -39,6 +45,8 @@
       dose: '60000 Units',
       type: 'oral',
       times: '1 Capsule every 15 Days',
+      reminderTimes: ['10:00'],
+      intervalDays: 15,
       stock: null,
       stockUnit: 'capsules'
     }
@@ -190,7 +198,7 @@
   let archiveRange = 7;
 
   // Rescue Timer State
-  let timerSeconds = 900; // 15:00
+  let timerSeconds = 1200; // 20:00
   let timerInterval = null;
 
   function persist(key, data) {
@@ -959,18 +967,27 @@
   window.addRegimenMed = function() {
     const name = document.getElementById('regName').value.trim();
     if (!name) return showToast('Enter medication name.');
+    const remRaw = (document.getElementById('regReminderTimes') ? document.getElementById('regReminderTimes').value : '').trim();
+    const reminderTimes = remRaw ? remRaw.split(',').map(s => s.trim()).filter(s => /^\d{1,2}:\d{2}$/.test(s)).map(s => s.padStart(5, '0')) : [];
+    const timesStr = document.getElementById('regTimes').value.trim() || 'Daily';
+    const intervalDays = /alternate/i.test(timesStr) ? 2 : (/15\s*day/i.test(timesStr) ? 15 : 1);
     state.meds.push({
       id: 'rm_' + Date.now(),
       name,
       dose: document.getElementById('regDose').value.trim(),
       type: document.getElementById('regType').value,
-      times: document.getElementById('regTimes').value.trim() || 'Daily',
+      times: timesStr,
+      reminderTimes,
+      intervalDays,
       stock: document.getElementById('regStock').value !== '' ? Number(document.getElementById('regStock').value) : null,
       stockUnit: document.getElementById('regStockUnit').value.trim() || 'units'
     });
     persist('gt_meds', state.meds);
     try { localStorage.removeItem('gt_was_reset'); } catch (_) {}
-    ['regName', 'regDose', 'regTimes', 'regStock', 'regStockUnit'].forEach(id => document.getElementById(id).value = '');
+    ['regName', 'regDose', 'regTimes', 'regStock', 'regStockUnit', 'regReminderTimes'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
     renderCare();
     showToast('Saved to Active Regimen.');
   };
@@ -1229,44 +1246,314 @@
     showToast('Log deleted.');
   };
 
-  // ==================== SIDEBAR VIEW 1: 15-15 RESCUE TIMER ====================
-  function updateTimerDisplay() {
-    const mins = Math.floor(timerSeconds / 60);
-    const secs = timerSeconds % 60;
-    document.getElementById('rescueTimerDigits').textContent =
-      `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-    document.getElementById('rescueTimerBar').style.width = `${(timerSeconds / 900) * 100}%`;
+  // ==================== PUSH NOTIFICATIONS & PERSISTENT 15-15 RESCUE TIMER ====================
+  function postToSW(msg) {
+    if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
+      navigator.serviceWorker.controller.postMessage(msg);
+    } else if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready.then(reg => {
+        if (reg && reg.active) reg.active.postMessage(msg);
+      }).catch(() => {});
+    }
   }
 
-  window.toggleRescueTimer = function() {
-    const btn = document.getElementById('timerStartBtn');
-    if (timerInterval) {
+  function sendAppNotification(title, body, tag, hash) {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.ready.then(reg => {
+        if (reg && reg.showNotification) {
+          reg.showNotification(title, {
+            body,
+            icon: './icon-192.png?v=2',
+            badge: './icon-192.png?v=2',
+            tag: tag || 'glucotracx-alert',
+            vibrate: [200, 100, 200, 100, 300],
+            requireInteraction: true,
+            data: { hash: hash || '' }
+          });
+        } else {
+          new Notification(title, { body, icon: './icon-192.png?v=2', tag });
+        }
+      }).catch(() => {
+        try { new Notification(title, { body, icon: './icon-192.png?v=2', tag }); } catch (_) {}
+      });
+    } else {
+      try { new Notification(title, { body, icon: './icon-192.png?v=2', tag }); } catch (_) {}
+    }
+  }
+
+  window.requestNotifPermission = async function() {
+    if (!('Notification' in window)) {
+      showToast('Push notifications are not supported in this browser.');
+      return false;
+    }
+    try {
+      const perm = await Notification.requestPermission();
+      updateNotifPermUI();
+      if (perm === 'granted') {
+        showToast('🔔 Push notifications enabled!');
+        return true;
+      } else {
+        showToast('Notification permission denied. Enable it in browser/site settings.');
+        return false;
+      }
+    } catch (e) {
+      return false;
+    }
+  };
+
+  window.sendTestNotification = async function() {
+    if (!('Notification' in window)) return showToast('Notifications not supported.');
+    if (Notification.permission !== 'granted') {
+      const ok = await window.requestNotifPermission();
+      if (!ok) return;
+    }
+    sendAppNotification('GlucoTracx Test Alert', 'Push notifications are working for your 15-15 Rescue Timer & Med Reminders.', 'gt-test', '');
+    showToast('Test notification sent!');
+  };
+
+  function updateNotifPermUI() {
+    const badge = document.getElementById('notifPermBadge');
+    if (!badge) return;
+    if (!('Notification' in window)) {
+      badge.textContent = 'Unsupported';
+      badge.className = 'badge badge-amber';
+    } else if (Notification.permission === 'granted') {
+      badge.textContent = 'Enabled';
+      badge.className = 'badge badge-green';
+    } else if (Notification.permission === 'denied') {
+      badge.textContent = 'Blocked';
+      badge.className = 'badge badge-crimson';
+    } else {
+      badge.textContent = 'Not Enabled';
+      badge.className = 'badge badge-amber';
+    }
+  }
+
+  function getRescueEndTs() {
+    const raw = Number(localStorage.getItem('gt_rescue_end_ts') || 0);
+    return isNaN(raw) ? 0 : raw;
+  }
+
+  function getRescuePausedSec() {
+    const raw = localStorage.getItem('gt_rescue_paused_sec');
+    if (raw == null || raw === '') return 1200;
+    const n = Number(raw);
+    return isNaN(n) ? 1200 : Math.max(0, Math.min(1200, n));
+  }
+
+  function updateTimerDisplay() {
+    const endTs = getRescueEndTs();
+    const isRunning = endTs > 0;
+    const remaining = isRunning ? Math.max(0, Math.ceil((endTs - Date.now()) / 1000)) : getRescuePausedSec();
+    timerSeconds = remaining;
+
+    const mins = Math.floor(remaining / 60);
+    const secs = remaining % 60;
+    const formatted = `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
+
+    const digitsEl = document.getElementById('rescueTimerDigits');
+    const barEl = document.getElementById('rescueTimerBar');
+    const btnEl = document.getElementById('timerStartBtn');
+    const headerPill = document.getElementById('timerHeaderPill');
+
+    if (digitsEl) digitsEl.textContent = formatted;
+    if (barEl) barEl.style.width = `${(remaining / 1200) * 100}%`;
+    if (btnEl) {
+      btnEl.textContent = isRunning ? 'Pause Timer' : (remaining < 1200 && remaining > 0 ? 'Resume Timer' : 'Start 20m Timer');
+    }
+    if (headerPill) {
+      if (isRunning && remaining > 0) {
+        headerPill.textContent = `🚨 ${formatted}`;
+        headerPill.classList.add('active');
+      } else {
+        headerPill.classList.remove('active');
+      }
+    }
+
+    if (isRunning && remaining <= 0) {
+      finishRescueTimer();
+    }
+  }
+
+  function finishRescueTimer() {
+    clearInterval(timerInterval);
+    timerInterval = null;
+    localStorage.removeItem('gt_rescue_end_ts');
+    localStorage.setItem('gt_rescue_paused_sec', '0');
+    postToSW({ type: 'CANCEL_RESCUE_TIMER' });
+    updateTimerDisplay();
+    sendAppNotification(
+      '⏰ 20-Min Rescue Timer Up!',
+      '20 minutes have passed. Re-check your blood glucose reading now.',
+      'gt-rescue-timer',
+      '#rescue'
+    );
+    showToast('⏰ 20 minutes complete — re-check your glucose now!');
+  }
+
+  function ensureTimerTicker() {
+    if (timerInterval) return;
+    timerInterval = setInterval(() => {
+      if (getRescueEndTs() > 0) {
+        updateTimerDisplay();
+      } else {
+        clearInterval(timerInterval);
+        timerInterval = null;
+      }
+    }, 1000);
+  }
+
+  window.toggleRescueTimer = async function() {
+    const endTs = getRescueEndTs();
+    if (endTs > 0) {
+      const rem = Math.max(0, Math.ceil((endTs - Date.now()) / 1000));
+      localStorage.removeItem('gt_rescue_end_ts');
+      localStorage.setItem('gt_rescue_paused_sec', String(rem));
       clearInterval(timerInterval);
       timerInterval = null;
-      btn.textContent = 'Resume Timer';
+      postToSW({ type: 'CANCEL_RESCUE_TIMER' });
+      updateTimerDisplay();
     } else {
-      if (timerSeconds <= 0) timerSeconds = 900;
-      btn.textContent = 'Pause Timer';
-      timerInterval = setInterval(() => {
-        timerSeconds--;
-        updateTimerDisplay();
-        if (timerSeconds <= 0) {
-          clearInterval(timerInterval);
-          timerInterval = null;
-          btn.textContent = 'Start 15m Timer';
-          showToast('⏰ 15 minutes complete — re-check your glucose now!');
-        }
-      }, 1000);
+      if ('Notification' in window && Notification.permission === 'default') {
+        await window.requestNotifPermission();
+      }
+      let rem = getRescuePausedSec();
+      if (rem <= 0) rem = 1200;
+      const newEndTs = Date.now() + rem * 1000;
+      localStorage.setItem('gt_rescue_end_ts', String(newEndTs));
+      localStorage.removeItem('gt_rescue_paused_sec');
+      postToSW({ type: 'SCHEDULE_RESCUE_TIMER', endTs: newEndTs });
+      ensureTimerTicker();
+      updateTimerDisplay();
+      showToast('⏱️ 20-min Rescue Timer running in background.');
     }
   };
 
   window.resetRescueTimer = function() {
     clearInterval(timerInterval);
     timerInterval = null;
-    timerSeconds = 900;
-    document.getElementById('timerStartBtn').textContent = 'Start 15m Timer';
+    localStorage.removeItem('gt_rescue_end_ts');
+    localStorage.setItem('gt_rescue_paused_sec', '1200');
+    postToSW({ type: 'CANCEL_RESCUE_TIMER' });
     updateTimerDisplay();
   };
+
+  // ==================== MEDICATION PUSH REMINDER SCHEDULER ====================
+  function getMedReminderTimes(m) {
+    if (Array.isArray(m.reminderTimes) && m.reminderTimes.length) return m.reminderTimes;
+    const txt = String(m.times || '');
+    const found = [];
+    const reTime = /(\d{1,2})(?::(\d{2}))?\s*(am|pm)?/gi;
+    let match;
+    while ((match = reTime.exec(txt)) !== null) {
+      let hr = parseInt(match[1], 10);
+      const min = match[2] ? parseInt(match[2], 10) : 0;
+      const ampm = (match[3] || '').toLowerCase();
+      if (!ampm && !match[2]) continue;
+      if (ampm === 'pm' && hr < 12) hr += 12;
+      if (ampm === 'am' && hr === 12) hr = 0;
+      if (hr >= 0 && hr <= 23 && min >= 0 && min <= 59) {
+        const hhmm = `${String(hr).padStart(2, '0')}:${String(min).padStart(2, '0')}`;
+        if (!found.includes(hhmm)) found.push(hhmm);
+      }
+    }
+    if (found.length) return found;
+    if (/breakfast/i.test(txt)) found.push('08:30');
+    if (/after lunch/i.test(txt)) found.push('14:00');
+    else if (/lunch/i.test(txt)) found.push('13:30');
+    if (/dinner/i.test(txt)) found.push('20:30');
+    if (/bedtime|night/i.test(txt)) found.push('22:00');
+    return found;
+  }
+
+  function isMedDueToday(m) {
+    const interval = Number(m.intervalDays || (/alternate/i.test(m.times || '') ? 2 : (/15\s*day/i.test(m.times || '') ? 15 : 1)));
+    if (interval <= 1) return true;
+    const anchor = new Date(2026, 11, 21);
+    const now = new Date();
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const diffDays = Math.floor((todayMidnight - anchor) / 86400000);
+    return diffDays >= 0 && (diffDays % interval === 0);
+  }
+
+  function checkMedicationReminders() {
+    if (state.settings.medReminders === false) return;
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    if (!state.meds.length) return;
+
+    const now = new Date();
+    const todayKey = localDateKey(now);
+    const nowMins = now.getHours() * 60 + now.getMinutes();
+    const notified = safeParse('gt_notified_meds', {});
+    let changed = false;
+
+    state.meds.forEach(m => {
+      if (!isMedDueToday(m)) return;
+      const times = getMedReminderTimes(m);
+      times.forEach(hhmm => {
+        const parts = hhmm.split(':');
+        if (parts.length !== 2) return;
+        const schedMins = parseInt(parts[0], 10) * 60 + parseInt(parts[1], 10);
+        const diff = nowMins - schedMins;
+        const notifKey = `${m.id}_${todayKey}_${hhmm}`;
+        if (diff >= 0 && diff <= 5 && !notified[notifKey]) {
+          notified[notifKey] = Date.now();
+          changed = true;
+          sendAppNotification(
+            `💊 Medication Due: ${m.name}`,
+            `Dose: ${m.dose || 'As prescribed'} (${hhmm}) • Tap to log`,
+            `gt-med-${m.id}-${hhmm}`,
+            '#track-med'
+          );
+        }
+      });
+    });
+
+    if (changed) {
+      const cutoff = Date.now() - 7 * 86400000;
+      Object.keys(notified).forEach(k => { if (notified[k] < cutoff) delete notified[k]; });
+      persist('gt_notified_meds', notified);
+    }
+  }
+
+  window.toggleMedReminders = function(checked) {
+    state.settings.medReminders = !!checked;
+    persist('gt_set', state.settings);
+    if (checked && 'Notification' in window && Notification.permission === 'default') {
+      window.requestNotifPermission();
+    }
+    showToast(checked ? 'Medication reminders enabled.' : 'Medication reminders paused.');
+  };
+
+  window.updateMedReminderTimes = function(idx, val) {
+    const m = state.meds[idx];
+    if (!m) return;
+    const parsed = String(val || '').split(',').map(s => s.trim()).filter(s => /^\d{1,2}:\d{2}$/.test(s)).map(s => s.padStart(5, '0'));
+    m.reminderTimes = parsed;
+    persist('gt_meds', state.meds);
+    showToast(`Updated reminder times for ${m.name}`);
+  };
+
+  function renderMedReminderTimesSettings() {
+    updateNotifPermUI();
+    const cb = document.getElementById('setMedReminders');
+    if (cb) cb.checked = state.settings.medReminders !== false;
+    const box = document.getElementById('medReminderTimesList');
+    if (!box) return;
+    if (!state.meds.length) {
+      box.innerHTML = '<div class="card-sub">No active medications yet. Add them in the Care tab.</div>';
+      return;
+    }
+    box.innerHTML = state.meds.map((m, i) => {
+      const tStr = getMedReminderTimes(m).join(', ');
+      const freqNote = m.intervalDays > 1 ? ` (Every ${m.intervalDays} days)` : ' (Daily)';
+      return `<div class="form-group" style="margin-bottom:10px;">
+        <label>${escHtml(m.name)}${escHtml(freqNote)} — 24h Times (HH:MM)</label>
+        <input type="text" value="${escHtml(tStr)}" placeholder="e.g. 08:30, 13:30, 20:30" onchange="updateMedReminderTimes(${i}, this.value)" />
+      </div>`;
+    }).join('');
+  }
 
   // ==================== SIDEBAR VIEW 2: GLUCOSE ARCHIVE ====================
   window.setArchiveRange = function(days, btn) {
@@ -1598,6 +1885,7 @@
     document.getElementById('setUnit').value = state.settings.unit || 'mg/dL';
     document.getElementById('setDayMode').value = state.settings.dayMode || '';
     document.getElementById('setApiKey').value = state.settings.apiKey || '';
+    renderMedReminderTimesSettings();
   }
 
   window.saveSettingsForm = function() {
@@ -1648,11 +1936,30 @@
     else if (currentTab === 'insights') renderInsights();
   });
 
-  if ('serviceWorker' in navigator) {
-    navigator.serviceWorker.register('./sw.js').catch(() => {});
+  function handleNavHash(hash) {
+    if (hash === '#rescue') openDrawerView('rescue');
+    else if (hash === '#track-med') quickTrack('med');
   }
 
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.register('./sw.js').catch(() => {});
+    navigator.serviceWorker.addEventListener('message', ev => {
+      if (ev.data && ev.data.type === 'NAVIGATE_HASH') handleNavHash(ev.data.hash);
+    });
+  }
+
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) {
+      updateTimerDisplay();
+      checkMedicationReminders();
+    }
+  });
+
   renderToday();
+  if (getRescueEndTs() > 0) ensureTimerTicker();
   updateTimerDisplay();
   updateOnlineBadge();
+  checkMedicationReminders();
+  setInterval(checkMedicationReminders, 30000);
+  if (window.location.hash) handleNavHash(window.location.hash);
 })();
