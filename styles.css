@@ -1003,3 +1003,66 @@ canvas.chart-canvas {
 .theme-toggle-btn:hover {
   background: var(--oat-soft);
 }
+
+/* ==================== INSTRUMENT SERIF ITALIC TYPOGRAPHY ==================== */
+:root {
+  --font-serif: 'Instrument Serif', Georgia, serif;
+  --font-sans: 'Instrument Serif', Georgia, serif;
+}
+
+html, body {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-style: italic;
+  font-size: 19px;
+  line-height: 1.44;
+  letter-spacing: 0.15px;
+}
+
+button, input, select, textarea, option, summary, th, td, label {
+  font-family: 'Instrument Serif', Georgia, serif;
+  font-style: italic;
+}
+
+.brand-title { font-size: 32px; letter-spacing: 0; }
+.subview-bar h2 { font-size: 30px; }
+.card-title { font-size: 27px; }
+.card-sub { font-size: 15.5px; }
+.hero-label { font-size: 14px; letter-spacing: 0.7px; }
+.hero-value { font-size: 62px; }
+.hero-unit { font-size: 19px; }
+.kpi-val { font-size: 35px; }
+.kpi-meta { font-size: 15px; }
+.pill-btn { font-size: 17px; }
+.btn { font-size: 17.5px; }
+.btn-sm { font-size: 15px; }
+.back-btn { font-size: 16px; }
+.badge { font-size: 14.5px; padding: 3px 10px; }
+.mode-pill { font-size: 13.5px; }
+.timer-pill { font-size: 14.5px; }
+.theme-toggle-btn { font-size: 14.5px; }
+.seg-btn { font-size: 16.5px; }
+.form-group label { font-size: 15.5px; }
+input[type="text"], input[type="number"], input[type="date"], input[type="time"], input[type="password"], select, textarea {
+  font-size: 18px;
+}
+.chip { font-size: 15px; }
+.meal-bullets li { font-size: 17.5px; }
+.plate-item-title { font-size: 18px; }
+.plate-item-macros { font-size: 15px; }
+.portion-select { font-size: 16.5px !important; }
+.date-group-hdr { font-size: 17px; }
+.data-table { font-size: 16px; }
+.data-table th { font-size: 14px; }
+.timer-digits { font-size: 60px; }
+.nav-item { font-size: 13.5px; }
+.drawer-link strong { font-size: 18px; }
+.drawer-link span { font-size: 14.5px; }
+.drawer-footer { font-size: 14.5px; }
+.toast { font-size: 16.5px; }
+.empty-state { font-size: 17px; }
+.stock-banner, .edit-banner { font-size: 16px; }
+.hypo-banner strong { font-size: 18.5px; }
+.hypo-banner span { font-size: 15.5px; }
+.pdf-dates-hdr { font-size: 15px; }
+.pdf-date-chip { font-size: 15px; }
+details.acc summary { font-size: 19px; }
