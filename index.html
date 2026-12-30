@@ -623,12 +623,21 @@
           <div class="form-group"><label>Low Target (mg/dL)</label><input type="number" id="setLow" value="70" /></div>
           <div class="form-group"><label>High Target (mg/dL)</label><input type="number" id="setHigh" value="180" /></div>
         </div>
-        <div class="form-group">
-          <label>Display Unit</label>
-          <select id="setUnit">
-            <option value="mg/dL">mg/dL</option>
-            <option value="mmol/L">mmol/L</option>
-          </select>
+        <div class="form-grid">
+          <div class="form-group">
+            <label>Display Unit</label>
+            <select id="setUnit">
+              <option value="mg/dL">mg/dL</option>
+              <option value="mmol/L">mmol/L</option>
+            </select>
+          </div>
+          <div class="form-group">
+            <label>App Theme</label>
+            <select id="setTheme" onchange="setTheme(this.value)">
+              <option value="light">☀️ Oat Latte (Light)</option>
+              <option value="dark">🌙 Dark Espresso (Dark)</option>
+            </select>
+          </div>
         </div>
         <div class="form-group">
           <label>Active Day Mode (tags new logs automatically)</label>
@@ -734,9 +743,12 @@
         <div><strong>Settings &amp; Preferences</strong><span>Targets, units, Sick/Travel mode, API key</span></div>
       </button>
     </div>
-    <div class="drawer-footer">
-      <span>GlucoTracx v2.5 • Modular</span>
-      <span id="onlineStatusBadge" class="badge badge-green">Online</span>
+    <div class="drawer-footer" style="flex-wrap:wrap;gap:8px;">
+      <button type="button" id="drawerThemeBtn" class="theme-toggle-btn" onclick="toggleTheme()">🌙 Dark Espresso</button>
+      <div style="display:flex;align-items:center;gap:8px;margin-left:auto;">
+        <span>v2.5</span>
+        <span id="onlineStatusBadge" class="badge badge-green">Online</span>
+      </div>
     </div>
   </aside>
 

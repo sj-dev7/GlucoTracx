@@ -3,7 +3,7 @@
   'use strict';
 
   // ==================== STATE & SAFE MIGRATION ====================
-  const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '', medReminders: true };
+  const DEFAULT_SETTINGS = { low: 70, high: 180, unit: 'mg/dL', apiKey: '', dayMode: '', medReminders: true, theme: 'light' };
 
   const DEFAULT_MEDS = [
     {
@@ -272,6 +272,36 @@
     el._t = setTimeout(() => el.classList.remove('show'), 2600);
   }
 
+  // ==================== THEME (OAT LATTE / DARK ESPRESSO) ====================
+  function applyTheme(themeName, redrawCharts) {
+    const isDark = themeName === 'dark';
+    document.documentElement.setAttribute('data-theme', isDark ? 'dark' : 'light');
+    const metaTheme = document.querySelector('meta[name="theme-color"]');
+    if (metaTheme) metaTheme.setAttribute('content', isDark ? '#1B130F' : '#F7F3EC');
+    const btn = document.getElementById('drawerThemeBtn');
+    if (btn) btn.textContent = isDark ? '☀️ Oat Latte' : '🌙 Dark Espresso';
+    const sel = document.getElementById('setTheme');
+    if (sel) sel.value = isDark ? 'dark' : 'light';
+    if (redrawCharts) {
+      if (activeDrawerView === 'archive') renderArchive();
+      else if (currentTab === 'today') renderToday();
+      else if (currentTab === 'insights') renderInsights();
+    }
+  }
+
+  window.setTheme = function(themeName) {
+    state.settings.theme = themeName === 'dark' ? 'dark' : 'light';
+    persist('gt_set', state.settings);
+    applyTheme(state.settings.theme, true);
+  };
+
+  window.toggleTheme = function() {
+    const next = state.settings.theme === 'dark' ? 'light' : 'dark';
+    window.setTheme(next);
+    showToast(next === 'dark' ? '🌙 Dark Espresso theme enabled' : '☀️ Oat Latte theme enabled');
+  };
+
+
   // ==================== NAVIGATION & SIDEBAR DRAWER ====================
   window.switchTab = function(tab) {
     activeDrawerView = null;
@@ -366,8 +396,10 @@
     const ctx = canvas.getContext('2d');
     ctx.scale(dpr, dpr);
 
+    const isDark = state.settings.theme === 'dark';
+
     // Background
-    ctx.fillStyle = '#F7F3EC';
+    ctx.fillStyle = isDark ? '#201611' : '#F7F3EC';
     ctx.fillRect(0, 0, w, h);
 
     const lowT = Number(state.settings.low || 70);
@@ -376,7 +408,7 @@
     const pw = w - padL - padR, ph = h - padT - padB;
 
     if (!readings.length) {
-      ctx.fillStyle = '#7A6355';
+      ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
       ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(emptyText || 'No glucose readings yet', w / 2, h / 2);
@@ -392,13 +424,13 @@
     // Green target band
     const yHigh = mapY(highT);
     const yLow = mapY(lowT);
-    ctx.fillStyle = 'rgba(46, 111, 78, 0.13)';
+    ctx.fillStyle = isDark ? 'rgba(122, 217, 168, 0.14)' : 'rgba(46, 111, 78, 0.13)';
     ctx.fillRect(padL, yHigh, pw, Math.max(2, yLow - yHigh));
 
     // Horizontal grid lines
-    ctx.strokeStyle = '#E6DEC9';
+    ctx.strokeStyle = isDark ? '#3D2D23' : '#E6DEC9';
     ctx.lineWidth = 1;
-    ctx.fillStyle = '#7A6355';
+    ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
     ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'right';
     [50, lowT, 140, highT, 240].filter(v => v <= maxV).forEach(v => {
@@ -416,7 +448,7 @@
 
     // Trend line
     if (pts.length > 1) {
-      ctx.strokeStyle = '#6B4226';
+      ctx.strokeStyle = isDark ? '#D6AE84' : '#6B4226';
       ctx.lineWidth = 2.4;
       ctx.lineJoin = 'round';
       ctx.beginPath();
@@ -427,16 +459,16 @@
 
     // Points + values
     pts.forEach((p, idx) => {
-      ctx.fillStyle = p.v < lowT ? '#B4232C' : (p.v > highT ? '#B26A1E' : '#2E6F4E');
+      ctx.fillStyle = p.v < lowT ? (isDark ? '#FF8A91' : '#B4232C') : (p.v > highT ? (isDark ? '#F5B86A' : '#B26A1E') : (isDark ? '#7AD9A8' : '#2E6F4E'));
       ctx.beginPath();
       ctx.arc(p.x, p.y, 4.5, 0, Math.PI * 2);
       ctx.fill();
-      ctx.strokeStyle = '#FFFDF9';
+      ctx.strokeStyle = isDark ? '#261B15' : '#FFFDF9';
       ctx.lineWidth = 1.5;
       ctx.stroke();
 
       if (pts.length <= 8 || idx === 0 || idx === pts.length - 1) {
-        ctx.fillStyle = '#362218';
+        ctx.fillStyle = isDark ? '#F5EDE2' : '#362218';
         ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(fmtGlucose(p.v), p.x, p.y - 8);
@@ -444,7 +476,7 @@
     });
 
     // X-axis labels
-    ctx.fillStyle = '#7A6355';
+    ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
     ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(pts[0].lbl, padL, h - 8);
@@ -1638,7 +1670,8 @@
     persist('gt_logs', state.logs);
     renderPdfDateSelector();
     renderLogHistory();
-    renderToday();
+    applyTheme(state.settings.theme, false);
+  renderToday();
     showToast('Log deleted.');
   };
 
@@ -2234,7 +2267,7 @@
         if (Array.isArray(combos)) { state.combos = combos; persist('gt_combos', state.combos); }
         state.foods = mergeDefaultFoods(Array.isArray(rawFoods) ? rawFoods : []);
         persist('gt_foods', state.foods);
-        if (rawSet) { state.settings = Object.assign({}, DEFAULT_SETTINGS, rawSet); persist('gt_set', state.settings); }
+        if (rawSet) { state.settings = Object.assign({}, DEFAULT_SETTINGS, rawSet); persist('gt_set', state.settings); applyTheme(state.settings.theme, false); }
         showToast('Backup restored successfully!');
         switchTab('today');
       } catch (e) {
@@ -2269,6 +2302,7 @@
     persist('gt_set', state.settings);
     try { localStorage.setItem('gt_was_reset', '1'); } catch (_) {}
     // Keep gt_foods intact!
+    applyTheme(state.settings.theme, false);
     closeResetModal();
     showToast('Personal data erased. Offline food DB preserved.');
     switchTab('today');
@@ -2279,6 +2313,7 @@
     document.getElementById('setLow').value = state.settings.low || 70;
     document.getElementById('setHigh').value = state.settings.high || 180;
     document.getElementById('setUnit').value = state.settings.unit || 'mg/dL';
+    const thEl = document.getElementById('setTheme'); if (thEl) thEl.value = state.settings.theme || 'light';
     document.getElementById('setDayMode').value = state.settings.dayMode || '';
     document.getElementById('setApiKey').value = state.settings.apiKey || '';
     renderMedReminderTimesSettings();
@@ -2288,6 +2323,8 @@
     state.settings.low = Number(document.getElementById('setLow').value) || 70;
     state.settings.high = Number(document.getElementById('setHigh').value) || 180;
     state.settings.unit = document.getElementById('setUnit').value || 'mg/dL';
+    const thEl = document.getElementById('setTheme'); if (thEl) state.settings.theme = thEl.value || 'light';
+    applyTheme(state.settings.theme, false);
     state.settings.dayMode = document.getElementById('setDayMode').value || '';
     state.settings.apiKey = document.getElementById('setApiKey').value.trim();
     persist('gt_set', state.settings);
