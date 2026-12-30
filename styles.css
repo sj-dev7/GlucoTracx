@@ -818,3 +818,65 @@ canvas.chart-canvas {
   box-shadow: 0 3px 10px rgba(180, 35, 44, 0.28);
 }
 .timer-pill.active { display: inline-flex; }
+
+/* Edit Mode Banner */
+.edit-banner {
+  display: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  background: var(--amber-bg);
+  border: 1px solid #EBD0AE;
+  color: #7D480E;
+  border-radius: var(--radius-sm);
+  padding: 10px 14px;
+  margin-bottom: 12px;
+  font-size: 13.5px;
+  font-weight: 700;
+}
+.edit-banner.show { display: flex; }
+
+/* PDF Date Deselect Checklist */
+.pdf-dates-box {
+  margin-top: 12px;
+  padding: 12px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+.pdf-dates-hdr {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+  font-size: 12.5px;
+  font-weight: 700;
+  color: var(--muted);
+}
+.pdf-dates-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 150px;
+  overflow-y: auto;
+}
+.pdf-date-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 5px 10px;
+  border-radius: 999px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font-size: 12.5px;
+  font-weight: 600;
+  color: var(--espresso);
+  cursor: pointer;
+  user-select: none;
+}
+.pdf-date-chip input {
+  width: auto;
+  margin: 0;
+  accent-color: var(--espresso);
+}

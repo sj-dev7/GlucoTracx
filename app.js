@@ -196,6 +196,9 @@
   let currentTab = 'today';
   let activeDrawerView = null;
   let archiveRange = 7;
+  let editingLogId = null;
+  let mealSlotManuallyChanged = false;
+  let pdfExcludedDates = new Set();
 
   // Rescue Timer State
   let timerSeconds = 1200; // 20:00
@@ -279,11 +282,12 @@
     if (target) target.classList.add('active');
     document.querySelectorAll('.nav-item').forEach(b => b.classList.toggle('active', b.dataset.tab === tab));
 
+    if (tab !== 'track' && editingLogId) clearEditState(false);
     if (tab === 'today') renderToday();
     if (tab === 'track') renderTrack();
     if (tab === 'care') renderCare();
     if (tab === 'insights') renderInsights();
-    if (tab === 'reports') renderLogHistory();
+    if (tab === 'reports') { renderPdfDateSelector(); renderLogHistory(); }
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
@@ -335,7 +339,16 @@
       if (el) el.style.display = s === seg ? 'block' : 'none';
     });
     if (seg === 'med') renderMedTrackControls();
-    if (seg === 'meal') renderSavedCombosBar();
+    if (seg === 'meal') {
+      renderSavedCombosBar();
+      if (!editingLogId && !mealSlotManuallyChanged) {
+        const mTimeEl = document.getElementById('mTime');
+        const tVal = (mTimeEl && mTimeEl.value) ? mTimeEl.value : localTimeInput();
+        if (mTimeEl && !mTimeEl.value) mTimeEl.value = tVal;
+        const slotEl = document.getElementById('mealSlot');
+        if (slotEl) slotEl.value = getDefaultMealSlot(tVal);
+      }
+    }
   };
 
   window.toggleChip = function(btn) { btn.classList.toggle('active'); };
@@ -474,7 +487,7 @@
         badge.textContent = 'Low • Take Action';
         hypoBanner.classList.add('show');
         document.getElementById('hypoBannerSub').textContent =
-          `Latest reading: ${fmtGlucose(v)} ${unit} (${fmtTime(latest.ts)}). Tap for 15-15 Timer & packed rescue options.`;
+          `Latest reading: ${fmtGlucose(v)} ${unit} (${fmtTime(latest.ts)}). Tap for 20-Min Timer & packed rescue options.`;
       } else if (v > highT) {
         badge.className = 'badge badge-amber';
         badge.textContent = 'Above Target';
@@ -556,7 +569,10 @@
             <span class="badge ${tier.cls}">${Math.round(Number(m.carbs || 0))}g Carbs</span>
           </div>
           ${renderMealBulletsHtml(m)}
-          ${m.cal ? `<div class="card-sub">${Math.round(Number(m.cal))} kcal${m.notes ? ' • ' + escHtml(m.notes) : ''}</div>` : ''}
+          <div class="log-row-top" style="margin-top:4px;">
+            <span class="card-sub">${m.cal ? Math.round(Number(m.cal)) + ' kcal' : ''}${m.notes ? (m.cal ? ' • ' : '') + escHtml(m.notes) : ''}</span>
+            <button class="btn btn-outline btn-sm" style="padding:3px 9px;font-size:11px;" onclick="editLogEntry('${escHtml(m.id)}')">Edit</button>
+          </div>
         </div>`;
       }).join('');
     }
@@ -574,23 +590,170 @@
           <strong>${escHtml(m.medName || m.name || 'Medication')}</strong>
           <span class="badge badge-oat">${escHtml(m.dose || '')}</span>
         </div>
-        <div class="card-sub">${fmtTime(m.ts)}${m.site ? ' • Site: ' + escHtml(m.site) : ''}${m.notes ? ' • ' + escHtml(m.notes) : ''}</div>
+        <div class="log-row-top" style="margin-top:4px;">
+          <span class="card-sub">${fmtTime(m.ts)}${m.site ? ' • Site: ' + escHtml(m.site) : ''}${m.notes ? ' • ' + escHtml(m.notes) : ''}</span>
+          <button class="btn btn-outline btn-sm" style="padding:3px 9px;font-size:11px;" onclick="editLogEntry('${escHtml(m.id)}')">Edit</button>
+        </div>
       </div>`).join('');
     }
   }
 
   // ==================== TAB 2: TRACK ====================
+  function getDefaultMealSlot(timeStr) {
+    let hr = new Date().getHours();
+    if (typeof timeStr === 'string' && /^\d{1,2}:\d{2}/.test(timeStr)) {
+      hr = parseInt(timeStr.split(':')[0], 10);
+    }
+    if (hr >= 6 && hr < 11) return 'Breakfast';
+    if (hr >= 11 && hr < 16) return 'Lunch';
+    if (hr >= 16 && hr < 19) return 'Snack';
+    if (hr >= 19 && hr < 24) return 'Dinner';
+    return 'Snack';
+  }
+
+  window.onMealSlotManualChange = function() {
+    mealSlotManuallyChanged = true;
+  };
+
+  window.onMealTimeChange = function() {
+    if (editingLogId || mealSlotManuallyChanged) return;
+    const tVal = document.getElementById('mTime').value;
+    if (tVal) document.getElementById('mealSlot').value = getDefaultMealSlot(tVal);
+  };
+
+  function updateEditModeUI(labelText) {
+    const banner = document.getElementById('editBanner');
+    const txt = document.getElementById('editBannerText');
+    const isEditing = !!editingLogId;
+    if (banner) banner.classList.toggle('show', isEditing);
+    if (txt && labelText) txt.textContent = labelText;
+    const bG = document.getElementById('btnSaveGlucose');
+    const bM = document.getElementById('btnSaveMeal');
+    const bMed = document.getElementById('btnSaveMed');
+    const bV = document.getElementById('btnSaveVitals');
+    if (bG) bG.textContent = isEditing ? 'Update Glucose Reading' : 'Save Glucose Reading';
+    if (bM) bM.textContent = isEditing ? 'Update Meal Log' : 'Save Meal Log';
+    if (bMed) bMed.textContent = isEditing ? 'Update Medication / Insulin' : 'Save Medication / Insulin';
+    if (bV) bV.textContent = isEditing ? 'Update Vitals' : 'Save Vitals';
+  }
+
+  function clearEditState(resetForms) {
+    editingLogId = null;
+    mealSlotManuallyChanged = false;
+    updateEditModeUI('');
+    if (resetForms) {
+      plate = [];
+      selectedSite = '';
+      ['gVal', 'gNotes', 'mNotes', 'medCustomName', 'medDose', 'medNotes', 'vBP', 'vWeight', 'vPulse', 'vNotes'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = '';
+      });
+      const ms = document.getElementById('medSelect');
+      if (ms) ms.value = '';
+      document.querySelectorAll('#gTags .chip.active').forEach(c => c.classList.remove('active'));
+      renderPlate();
+      renderMedTrackControls();
+    }
+  }
+
+  window.cancelEditLog = function() {
+    clearEditState(true);
+    showToast('Edit cancelled.');
+    switchTab('reports');
+  };
+
+  window.editLogEntry = function(id) {
+    const log = state.logs.find(l => l.id === id);
+    if (!log) return showToast('Entry not found.');
+    editingLogId = id;
+    const dt = new Date(log.ts || Date.now());
+    const dStr = localDateKey(dt);
+    const tStr = localTimeInput(dt);
+    const seg = log.type === 'glucose' ? 'glucose' : (log.type === 'meal' ? 'meal' : (log.type === 'med' ? 'med' : 'vitals'));
+
+    switchTab('track');
+    switchTrackSeg(seg);
+    updateEditModeUI(`✏️ Editing ${seg.toUpperCase()} entry (${dStr} • ${fmtTime(dt)})`);
+
+    if (seg === 'glucose') {
+      document.getElementById('gVal').value = state.settings.unit === 'mmol/L' ? (Number(log.val) / 18).toFixed(1) : Math.round(Number(log.val || 0));
+      const ctxEl = document.getElementById('gContext');
+      if (ctxEl && log.context) ctxEl.value = log.context;
+      document.getElementById('gDate').value = dStr;
+      document.getElementById('gTime').value = tStr;
+      document.getElementById('gNotes').value = log.notes || '';
+      const tagSet = new Set(Array.isArray(log.tags) ? log.tags : []);
+      document.querySelectorAll('#gTags .chip').forEach(c => c.classList.toggle('active', tagSet.has(c.textContent)));
+    } else if (seg === 'meal') {
+      mealSlotManuallyChanged = true;
+      const slotEl = document.getElementById('mealSlot');
+      if (slotEl && log.slot) slotEl.value = log.slot;
+      document.getElementById('mDate').value = dStr;
+      document.getElementById('mTime').value = tStr;
+      document.getElementById('mNotes').value = log.notes || '';
+      const extracted = typeof window.gtExtractMealItems === 'function' ? window.gtExtractMealItems(log) : [];
+      plate = extracted.map((it, idx) => {
+        const dbMatch = state.foods.find(f => (f.name || '').toLowerCase() === (it.name || '').toLowerCase());
+        return {
+          id: it.id || (dbMatch ? dbMatch.id : ('ed_' + Date.now() + '_' + idx)),
+          name: it.name,
+          serving: it.serving || (dbMatch ? dbMatch.serving : '1 serving'),
+          qty: Number(it.qty || 1),
+          cal: it.cal != null ? Number(it.cal) : (dbMatch ? Number(dbMatch.cal || 0) : 0),
+          carbs: it.carbs != null ? Number(it.carbs) : (dbMatch ? Number(dbMatch.carbs || 0) : 0),
+          pro: it.pro != null ? Number(it.pro) : (dbMatch ? Number(dbMatch.pro || 0) : 0),
+          fat: it.fat != null ? Number(it.fat) : (dbMatch ? Number(dbMatch.fat || 0) : 0)
+        };
+      });
+      renderPlate();
+    } else if (seg === 'med') {
+      const mName = log.medName || log.name || '';
+      const mIdx = state.meds.findIndex(m => (m.name || '').toLowerCase() === mName.toLowerCase());
+      selectedSite = log.site || '';
+      renderMedTrackControls();
+      const sel = document.getElementById('medSelect');
+      if (sel) sel.value = mIdx >= 0 ? String(mIdx) : '';
+      document.getElementById('medCustomName').value = mName;
+      populateMedDosageDropdowns(mIdx >= 0 ? state.meds[mIdx] : null, mName);
+      if (log.prescribedDose) {
+        const pSel = document.getElementById('medPrescribedSelect');
+        if (pSel && Array.from(pSel.options).some(o => o.value === log.prescribedDose)) pSel.value = log.prescribedDose;
+      }
+      if (log.extraDose != null) {
+        const eSel = document.getElementById('medExtraSelect');
+        if (eSel) eSel.value = String(log.extraDose);
+      }
+      document.getElementById('medDose').value = log.dose || '';
+      document.getElementById('medDate').value = dStr;
+      document.getElementById('medTime').value = tStr;
+      document.getElementById('medNotes').value = log.notes || '';
+    } else if (seg === 'vitals') {
+      document.getElementById('vBP').value = log.bp || '';
+      document.getElementById('vWeight').value = log.weight || '';
+      document.getElementById('vPulse').value = log.pulse || '';
+      document.getElementById('vDate').value = dStr;
+      document.getElementById('vNotes').value = log.notes || '';
+    }
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
   function renderTrack() {
     const today = localDateKey();
     const nowTime = localTimeInput();
-    ['gDate', 'mDate', 'medDate', 'vDate'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el && !el.value) el.value = today;
-    });
-    ['gTime', 'mTime', 'medTime'].forEach(id => {
-      const el = document.getElementById(id);
-      if (el && !el.value) el.value = nowTime;
-    });
+    if (!editingLogId) {
+      ['gDate', 'mDate', 'medDate', 'vDate'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = today;
+      });
+      ['gTime', 'mTime', 'medTime'].forEach(id => {
+        const el = document.getElementById(id);
+        if (el) el.value = nowTime;
+      });
+      if (!mealSlotManuallyChanged) {
+        const slotEl = document.getElementById('mealSlot');
+        if (slotEl) slotEl.value = getDefaultMealSlot(nowTime);
+      }
+    }
     document.querySelectorAll('.unit-lbl').forEach(el => el.textContent = state.settings.unit || 'mg/dL');
     renderPlate();
     renderSavedCombosBar();
@@ -607,8 +770,7 @@
     const tags = Array.from(document.querySelectorAll('#gTags .chip.active')).map(c => c.textContent);
     if (state.settings.dayMode && !tags.includes(state.settings.dayMode)) tags.push(state.settings.dayMode);
 
-    const entry = {
-      id: 'g_' + Date.now(),
+    const updatedFields = {
       type: 'glucose',
       val: mgdl,
       context: document.getElementById('gContext').value,
@@ -616,19 +778,26 @@
       notes: document.getElementById('gNotes').value.trim(),
       ts: new Date(`${d}T${t}:00`).toISOString()
     };
-    state.logs.push(entry);
+    const wasEditing = !!editingLogId;
+    if (wasEditing) {
+      const idx = state.logs.findIndex(l => l.id === editingLogId);
+      if (idx >= 0) state.logs[idx] = Object.assign({}, state.logs[idx], updatedFields);
+      clearEditState(false);
+    } else {
+      state.logs.push(Object.assign({ id: 'g_' + Date.now() }, updatedFields));
+    }
     persist('gt_logs', state.logs);
 
     document.getElementById('gVal').value = '';
     document.getElementById('gNotes').value = '';
     document.querySelectorAll('#gTags .chip.active').forEach(c => c.classList.remove('active'));
 
-    if (mgdl < Number(state.settings.low || 70)) {
+    if (!wasEditing && mgdl < Number(state.settings.low || 70)) {
       showToast('🚨 Low sugar logged! Opening Rescue Guide...');
       openDrawerView('rescue');
     } else {
-      showToast('Glucose reading saved.');
-      switchTab('today');
+      showToast(wasEditing ? 'Glucose entry updated.' : 'Glucose reading saved.');
+      switchTab(wasEditing ? 'reports' : 'today');
     }
   };
 
@@ -798,25 +967,32 @@
     const tCal = plate.reduce((s, it) => s + it.cal * it.qty, 0);
 
     const itemsCopy = plate.map(it => Object.assign({}, it));
-    const entry = {
-      id: 'm_' + Date.now(),
+    const updatedFields = {
       type: 'meal',
       slot: document.getElementById('mealSlot').value,
       items: itemsCopy,
       mealName: itemsCopy.map(it => it.qty && Number(it.qty) !== 1 ? `${it.name} (${it.qty}x)` : it.name).join(' + '),
       carbs: Math.round(tCarb * 10) / 10,
       cal: Math.round(tCal),
-      tags: state.settings.dayMode ? [state.settings.dayMode] : [],
       notes: document.getElementById('mNotes').value.trim(),
       ts: new Date(`${d}T${t}:00`).toISOString()
     };
-    state.logs.push(entry);
+    const wasEditing = !!editingLogId;
+    if (wasEditing) {
+      const idx = state.logs.findIndex(l => l.id === editingLogId);
+      if (idx >= 0) state.logs[idx] = Object.assign({}, state.logs[idx], updatedFields);
+      clearEditState(false);
+    } else {
+      updatedFields.tags = state.settings.dayMode ? [state.settings.dayMode] : [];
+      state.logs.push(Object.assign({ id: 'm_' + Date.now() }, updatedFields));
+    }
     persist('gt_logs', state.logs);
     plate = [];
+    mealSlotManuallyChanged = false;
     document.getElementById('mNotes').value = '';
     renderPlate();
-    showToast('Meal logged.');
-    switchTab('today');
+    showToast(wasEditing ? 'Meal entry updated.' : 'Meal logged.');
+    switchTab(wasEditing ? 'reports' : 'today');
   };
 
   window.saveCurrentPlateAsCombo = function() {
@@ -859,10 +1035,140 @@
     return sites.slice().sort((a, b) => lastUsed[a] - lastUsed[b])[0] || sites[0];
   }
 
+  function detectMedUnit(medObj, nameFallback, doseFallback) {
+    const nameStr = String((medObj && medObj.name) || nameFallback || '');
+    const doseStr = String((medObj && medObj.dose) || doseFallback || '');
+    const isIns = (medObj && medObj.type === 'insulin') ||
+      /insulin|humalog|lantus|novorapid|tresiba|toujeo|apidra|basaglar|fiasp|ryzodeg|mixtard|actrapid/i.test(nameStr) ||
+      /\b\d+(?:\.\d+)?\s*u\b/i.test(doseStr);
+    if (isIns) return { singular: 'unit', plural: 'units', short: 'U' };
+    if (/\bcap(sule)?s?\b/i.test(nameStr) || /\bcap(sule)?s?\b/i.test(doseStr)) {
+      return { singular: 'cap', plural: 'caps', short: 'cap' };
+    }
+    if (/\btab(let)?s?\b/i.test(nameStr) || /\btab(let)?s?\b/i.test(doseStr)) {
+      return { singular: 'tab', plural: 'tabs', short: 'tab' };
+    }
+    if (/\bunit(s)?\b/i.test(doseStr)) return { singular: 'unit', plural: 'units', short: 'Units' };
+    if (/\bmg\b/i.test(doseStr)) return { singular: 'tab', plural: 'tabs', short: 'tab' };
+    if (/\bml\b/i.test(doseStr)) return { singular: 'ml', plural: 'ml', short: 'ml' };
+    return { singular: 'tab', plural: 'tabs', short: 'tab' };
+  }
+
+  function parsePrescribedDoseOptions(medObj) {
+    if (!medObj) return [];
+    const opts = [];
+    const timesStr = String(medObj.times || '');
+    const doseStr = String(medObj.dose || '').trim();
+    const labeledRe = /(Breakfast|Lunch|Dinner|Bedtime|Morning|Night)\s+(\d+(?:\.\d+)?\s*(?:U|Units|Cap|Caps|Tab|Tabs|mg|ml))/gi;
+    let m;
+    while ((m = labeledRe.exec(timesStr)) !== null) {
+      const val = m[2].trim();
+      const label = `${val} (${m[1]})`;
+      if (!opts.some(o => o.label === label)) opts.push({ val, label });
+    }
+    if (opts.length) return opts;
+    const parts = doseStr.split(/\s*[\/,;]\s*/).map(s => s.trim()).filter(Boolean);
+    const seen = new Set();
+    parts.forEach(p => {
+      if (!seen.has(p)) {
+        seen.add(p);
+        opts.push({ val: p, label: p });
+      }
+    });
+    return opts;
+  }
+
+  function populateMedDosageDropdowns(medObj, nameFallback) {
+    const pSel = document.getElementById('medPrescribedSelect');
+    const eSel = document.getElementById('medExtraSelect');
+    if (!pSel || !eSel) return;
+
+    const unitInfo = detectMedUnit(medObj, nameFallback, medObj ? medObj.dose : '');
+    const prescribedOpts = parsePrescribedDoseOptions(medObj);
+
+    if (prescribedOpts.length) {
+      pSel.innerHTML = prescribedOpts.map(o => `<option value="${escHtml(o.val)}">${escHtml(o.label)}</option>`).join('') +
+        '<option value="__custom__">Custom / Manual</option>';
+    } else {
+      pSel.innerHTML = '<option value="__custom__">Custom / Manual</option>';
+    }
+
+    let extraHtml = '<option value="0">0 (No extra)</option>';
+    for (let k = 1; k <= 10; k++) {
+      const uLbl = k === 1 ? unitInfo.singular : unitInfo.plural;
+      extraHtml += `<option value="${k}">+${k} ${escHtml(uLbl)}</option>`;
+    }
+    eSel.innerHTML = extraHtml;
+  }
+
+  window.onMedDoseDropdownChange = function() {
+    const pSel = document.getElementById('medPrescribedSelect');
+    const eSel = document.getElementById('medExtraSelect');
+    const doseInput = document.getElementById('medDose');
+    if (!pSel || !eSel || !doseInput) return;
+
+    const medIdx = document.getElementById('medSelect').value;
+    const medObj = medIdx !== '' ? state.meds[Number(medIdx)] : null;
+    const nameStr = document.getElementById('medCustomName').value.trim();
+    const unitInfo = detectMedUnit(medObj, nameStr, pSel.value !== '__custom__' ? pSel.value : doseInput.value);
+
+    const pVal = pSel.value;
+    const extra = parseInt(eSel.value, 10) || 0;
+
+    if (pVal === '__custom__' || !pVal) {
+      if (extra > 0 && !doseInput.value.trim()) {
+        doseInput.value = `+${extra} ${extra === 1 ? unitInfo.singular : unitInfo.plural}`;
+      }
+      return;
+    }
+
+    if (extra === 0) {
+      doseInput.value = pVal;
+      return;
+    }
+
+    const extraUnitLbl = extra === 1 ? unitInfo.singular : unitInfo.plural;
+    const numMatch = pVal.match(/^(\d+(?:\.\d+)?)\s*(.*)$/);
+    if (numMatch) {
+      const baseNum = parseFloat(numMatch[1]);
+      const baseUnit = (numMatch[2] || '').trim();
+      const sameUnit =
+        (unitInfo.short === 'U' && /^u(nit)?s?$/i.test(baseUnit)) ||
+        (unitInfo.short === 'cap' && /^cap(sule)?s?$/i.test(baseUnit)) ||
+        (unitInfo.short === 'tab' && /^tab(let)?s?$/i.test(baseUnit)) ||
+        (unitInfo.short === 'ml' && /^ml$/i.test(baseUnit));
+      if (sameUnit) {
+        const total = baseNum + extra;
+        const totalUnit = unitInfo.short === 'U' ? 'U' : (total === 1 ? unitInfo.singular : unitInfo.plural);
+        doseInput.value = `${total} ${totalUnit} (${baseNum} + ${extra} ${extraUnitLbl})`;
+        return;
+      }
+    }
+    doseInput.value = `${pVal} + ${extra} ${extraUnitLbl}`;
+  };
+
+  window.onMedCustomNameInput = function() {
+    const sel = document.getElementById('medSelect');
+    if (sel && sel.value !== '') return;
+    const nameStr = document.getElementById('medCustomName').value.trim();
+    const curExtra = document.getElementById('medExtraSelect') ? document.getElementById('medExtraSelect').value : '0';
+    populateMedDosageDropdowns(null, nameStr);
+    if (document.getElementById('medExtraSelect')) document.getElementById('medExtraSelect').value = curExtra;
+  };
+
   function renderMedTrackControls() {
     const sel = document.getElementById('medSelect');
+    const prevVal = sel ? sel.value : '';
     sel.innerHTML = '<option value="">-- Custom / One-Time Entry --</option>' +
       state.meds.map((m, i) => `<option value="${i}">${escHtml(m.name)} (${escHtml(m.dose || '')})</option>`).join('');
+    if (prevVal !== '' && state.meds[Number(prevVal)]) {
+      sel.value = prevVal;
+    }
+
+    const activeMed = sel.value !== '' ? state.meds[Number(sel.value)] : null;
+    if (!editingLogId) {
+      populateMedDosageDropdowns(activeMed, document.getElementById('medCustomName').value.trim());
+    }
 
     const lru = getLeastRecentlyUsedSite();
     const picker = document.getElementById('sitePicker');
@@ -875,16 +1181,26 @@
 
   window.onMedSelectChange = function() {
     const idx = document.getElementById('medSelect').value;
-    if (idx === '') return;
+    if (idx === '') {
+      populateMedDosageDropdowns(null, document.getElementById('medCustomName').value.trim());
+      return;
+    }
     const m = state.meds[Number(idx)];
     if (!m) return;
     document.getElementById('medCustomName').value = m.name || '';
-    document.getElementById('medDose').value = m.dose || '';
+    populateMedDosageDropdowns(m, m.name);
+    window.onMedDoseDropdownChange();
   };
 
   window.selectInjectionSite = function(site) {
     selectedSite = selectedSite === site ? '' : site;
-    renderMedTrackControls();
+    const lru = getLeastRecentlyUsedSite();
+    const picker = document.getElementById('sitePicker');
+    picker.innerHTML = (window.GT_INJECTION_SITES || []).map(s => {
+      const isRec = s === lru;
+      const isAct = s === selectedSite;
+      return `<button type="button" class="chip ${isRec ? 'recommended' : ''} ${isAct ? 'active' : ''}" onclick="selectInjectionSite('${escHtml(s)}')">${escHtml(s)}</button>`;
+    }).join('');
   };
 
   window.saveMedLog = function() {
@@ -892,22 +1208,32 @@
     if (!name) return showToast('Enter medication or insulin name.');
     const d = document.getElementById('medDate').value || localDateKey();
     const t = document.getElementById('medTime').value || localTimeInput();
+    const pSel = document.getElementById('medPrescribedSelect');
+    const eSel = document.getElementById('medExtraSelect');
 
-    const entry = {
-      id: 'med_' + Date.now(),
+    const updatedFields = {
       type: 'med',
       medName: name,
       dose: document.getElementById('medDose').value.trim(),
+      prescribedDose: (pSel && pSel.value && pSel.value !== '__custom__') ? pSel.value : '',
+      extraDose: eSel ? (parseInt(eSel.value, 10) || 0) : 0,
       site: selectedSite,
       notes: document.getElementById('medNotes').value.trim(),
       ts: new Date(`${d}T${t}:00`).toISOString()
     };
-    state.logs.push(entry);
+    const wasEditing = !!editingLogId;
+    if (wasEditing) {
+      const idx = state.logs.findIndex(l => l.id === editingLogId);
+      if (idx >= 0) state.logs[idx] = Object.assign({}, state.logs[idx], updatedFields);
+      clearEditState(false);
+    } else {
+      state.logs.push(Object.assign({ id: 'med_' + Date.now() }, updatedFields));
+    }
     persist('gt_logs', state.logs);
     selectedSite = '';
     document.getElementById('medNotes').value = '';
-    showToast('Medication logged.');
-    switchTab('today');
+    showToast(wasEditing ? 'Medication entry updated.' : 'Medication logged.');
+    switchTab(wasEditing ? 'reports' : 'today');
   };
 
   window.saveVitalsLog = function() {
@@ -916,17 +1242,28 @@
     const pulse = document.getElementById('vPulse').value.trim();
     if (!bp && !weight && !pulse) return showToast('Enter at least one vital.');
     const d = document.getElementById('vDate').value || localDateKey();
-    state.logs.push({
-      id: 'v_' + Date.now(),
+    const updatedFields = {
       type: 'vitals',
       bp, weight, pulse,
       notes: document.getElementById('vNotes').value.trim(),
       ts: new Date(`${d}T${localTimeInput()}:00`).toISOString()
-    });
+    };
+    const wasEditing = !!editingLogId;
+    if (wasEditing) {
+      const idx = state.logs.findIndex(l => l.id === editingLogId);
+      if (idx >= 0) {
+        const origTime = localTimeInput(new Date(state.logs[idx].ts || Date.now()));
+        updatedFields.ts = new Date(`${d}T${origTime}:00`).toISOString();
+        state.logs[idx] = Object.assign({}, state.logs[idx], updatedFields);
+      }
+      clearEditState(false);
+    } else {
+      state.logs.push(Object.assign({ id: 'v_' + Date.now() }, updatedFields));
+    }
     persist('gt_logs', state.logs);
     ['vBP', 'vWeight', 'vPulse', 'vNotes'].forEach(id => document.getElementById(id).value = '');
-    showToast('Vitals saved.');
-    switchTab('today');
+    showToast(wasEditing ? 'Vitals entry updated.' : 'Vitals saved.');
+    switchTab(wasEditing ? 'reports' : 'today');
   };
 
   // ==================== TAB 3: CARE ====================
@@ -1150,10 +1487,67 @@
   }
 
   // ==================== TAB 5: REPORTS & DATE-WISE LOG HISTORY ====================
+  function getDatesInPdfRange(range) {
+    const cutoff = range === 'all' ? 0 : Date.now() - Number(range) * 86400000;
+    const set = new Set();
+    state.logs.forEach(l => {
+      const t = new Date(l.ts || l.date || Date.now()).getTime();
+      if (t >= cutoff) set.add(localDateKey(l.ts || l.date));
+    });
+    return Array.from(set).sort().reverse();
+  }
+
+  window.renderPdfDateSelector = function() {
+    const rangeEl = document.getElementById('pdfRange');
+    const box = document.getElementById('pdfDatesBox');
+    const grid = document.getElementById('pdfDatesGrid');
+    const lbl = document.getElementById('pdfDatesLabel');
+    if (!rangeEl || !box || !grid) return;
+
+    const dates = getDatesInPdfRange(rangeEl.value);
+    if (!dates.length) {
+      box.style.display = 'none';
+      return;
+    }
+    box.style.display = 'block';
+    const selectedCount = dates.filter(d => !pdfExcludedDates.has(d)).length;
+    if (lbl) lbl.textContent = `Include Dates in PDF (${selectedCount} of ${dates.length} selected)`;
+
+    grid.innerHTML = dates.map(dk => {
+      const checked = !pdfExcludedDates.has(dk);
+      return `<label class="pdf-date-chip">
+        <input type="checkbox" ${checked ? 'checked' : ''} onchange="togglePdfDate('${escHtml(dk)}', this.checked)" />
+        <span>${escHtml(dk)}</span>
+      </label>`;
+    }).join('');
+  };
+
+  window.togglePdfDate = function(dk, isChecked) {
+    if (isChecked) pdfExcludedDates.delete(dk);
+    else pdfExcludedDates.add(dk);
+    window.renderPdfDateSelector();
+  };
+
+  window.setAllPdfDates = function(selectAll) {
+    const rangeEl = document.getElementById('pdfRange');
+    if (!rangeEl) return;
+    const dates = getDatesInPdfRange(rangeEl.value);
+    dates.forEach(dk => {
+      if (selectAll) pdfExcludedDates.delete(dk);
+      else pdfExcludedDates.add(dk);
+    });
+    window.renderPdfDateSelector();
+  };
+
   window.triggerPDFDownload = function() {
     const range = document.getElementById('pdfRange').value;
     if (typeof window.gtGeneratePDFReport !== 'function') return showToast('PDF module not loaded.');
-    window.gtGeneratePDFReport(state.logs, state.meds, state.labs, state.settings, range);
+    const dates = getDatesInPdfRange(range);
+    const selectedDates = dates.filter(dk => !pdfExcludedDates.has(dk));
+    if (dates.length && !selectedDates.length) {
+      return showToast('Select at least one date to export.');
+    }
+    window.gtGeneratePDFReport(state.logs, state.meds, state.labs, state.settings, range, dates.length ? selectedDates : null);
     showToast('PDF Clinical Report downloaded!');
   };
 
@@ -1221,7 +1615,8 @@
 
         return `<div class="log-row">
           ${body}${tagsHtml}${notesHtml}
-          <div style="text-align:right;margin-top:4px;">
+          <div style="display:flex;justify-content:flex-end;gap:6px;margin-top:6px;">
+            <button class="btn btn-soft btn-sm" style="padding:3px 9px;font-size:11px;" onclick="editLogEntry('${escHtml(l.id)}')">Edit</button>
             <button class="btn btn-outline btn-sm" style="padding:3px 8px;font-size:11px;" onclick="deleteLogEntry('${escHtml(l.id)}')">Delete</button>
           </div>
         </div>`;
@@ -1241,12 +1636,13 @@
     if (!confirm('Delete this log entry?')) return;
     state.logs = state.logs.filter(l => l.id !== id);
     persist('gt_logs', state.logs);
+    renderPdfDateSelector();
     renderLogHistory();
     renderToday();
     showToast('Log deleted.');
   };
 
-  // ==================== PUSH NOTIFICATIONS & PERSISTENT 15-15 RESCUE TIMER ====================
+  // ==================== PUSH NOTIFICATIONS & PERSISTENT 20-MIN RESCUE TIMER ====================
   function postToSW(msg) {
     if ('serviceWorker' in navigator && navigator.serviceWorker.controller) {
       navigator.serviceWorker.controller.postMessage(msg);
@@ -1308,7 +1704,7 @@
       const ok = await window.requestNotifPermission();
       if (!ok) return;
     }
-    sendAppNotification('GlucoTracx Test Alert', 'Push notifications are working for your 15-15 Rescue Timer & Med Reminders.', 'gt-test', '');
+    sendAppNotification('GlucoTracx Test Alert', 'Push notifications are working for your 20-Min Rescue Timer & Med Reminders.', 'gt-test', '');
     showToast('Test notification sent!');
   };
 

@@ -49,7 +49,7 @@
       <button id="hypoBanner" class="hypo-banner" onclick="openDrawerView('rescue')">
         <div>
           <strong>🚨 Your sugar is dropping. Take action →</strong>
-          <span id="hypoBannerSub">Latest reading is below target. Tap for 15-15 Rescue Timer & packed options.</span>
+          <span id="hypoBannerSub">Latest reading is below target. Tap for 20-Min Rescue Timer & packed options.</span>
         </div>
         <span style="font-size:20px;font-weight:700;">→</span>
       </button>
@@ -120,6 +120,10 @@
 
     <!-- ==================== TAB 2: TRACK ==================== -->
     <section id="tab-track" class="tab-view">
+      <div id="editBanner" class="edit-banner">
+        <span id="editBannerText">✏️ Editing existing entry</span>
+        <button type="button" class="btn btn-outline btn-sm" onclick="cancelEditLog()">Cancel Edit</button>
+      </div>
       <div class="seg-tabs">
         <button class="seg-btn active" data-seg="glucose" onclick="switchTrackSeg('glucose')">Glucose</button>
         <button class="seg-btn" data-seg="meal" onclick="switchTrackSeg('meal')">Meal</button>
@@ -166,14 +170,14 @@
           <label>Notes (optional)</label>
           <input type="text" id="gNotes" placeholder="e.g. Felt slightly shaky, after brisk walk" />
         </div>
-        <button class="btn btn-full" onclick="saveGlucoseLog()">Save Glucose Reading</button>
+        <button id="btnSaveGlucose" class="btn btn-full" onclick="saveGlucoseLog()">Save Glucose Reading</button>
       </div>
 
       <!-- Meal Sub-panel -->
       <div id="seg-meal" class="card" style="display:none;">
         <div class="card-header">
           <h3 class="card-title">Log Meal</h3>
-          <select id="mealSlot" style="width:auto;padding:6px 10px;font-size:13px;">
+          <select id="mealSlot" style="width:auto;padding:6px 10px;font-size:13px;" onchange="onMealSlotManualChange()">
             <option>Breakfast</option><option>Lunch</option><option>Snack</option><option>Dinner</option><option>Hypo Rescue</option>
           </select>
         </div>
@@ -209,14 +213,14 @@
 
         <div class="form-grid">
           <div class="form-group"><label>Date</label><input type="date" id="mDate" /></div>
-          <div class="form-group"><label>Time</label><input type="time" id="mTime" /></div>
+          <div class="form-group"><label>Time</label><input type="time" id="mTime" onchange="onMealTimeChange()" /></div>
         </div>
         <div class="form-group">
           <label>Notes (optional)</label>
           <input type="text" id="mNotes" placeholder="e.g. Homemade, low oil" />
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;">
-          <button class="btn" style="flex:1;" onclick="saveMealLog()">Save Meal Log</button>
+          <button id="btnSaveMeal" class="btn" style="flex:1;" onclick="saveMealLog()">Save Meal Log</button>
           <button type="button" class="btn btn-outline" onclick="saveCurrentPlateAsCombo()">★ Save as Combo</button>
         </div>
       </div>
@@ -228,15 +232,27 @@
           <label>Select from Active Regimen (or type custom)</label>
           <select id="medSelect" onchange="onMedSelectChange()"></select>
         </div>
+        <div class="form-group">
+          <label>Medication / Insulin Name</label>
+          <input type="text" id="medCustomName" placeholder="e.g. Humalog, Metformin" oninput="onMedCustomNameInput()" />
+        </div>
         <div class="form-grid">
           <div class="form-group">
-            <label>Medication / Insulin Name</label>
-            <input type="text" id="medCustomName" placeholder="e.g. Humalog, Metformin" />
+            <label>Prescribed Dosage</label>
+            <select id="medPrescribedSelect" onchange="onMedDoseDropdownChange()">
+              <option value="">-- Select Med / Custom --</option>
+            </select>
           </div>
           <div class="form-group">
-            <label>Dose / Units</label>
-            <input type="text" id="medDose" placeholder="e.g. 8 U or 500 mg" />
+            <label>Extra Dosage (Optional)</label>
+            <select id="medExtraSelect" onchange="onMedDoseDropdownChange()">
+              <option value="0">0 (No extra)</option>
+            </select>
           </div>
+        </div>
+        <div class="form-group">
+          <label>Final Dose / Units (auto-calculated, editable)</label>
+          <input type="text" id="medDose" placeholder="e.g. 16 U or 1 Cap" />
         </div>
         <div class="form-group">
           <label>12-Zone Insulin Injection Site Rotation <span style="font-weight:500;color:var(--green);">(Green = Least Recently Used)</span></label>
@@ -250,7 +266,7 @@
           <label>Notes (optional)</label>
           <input type="text" id="medNotes" placeholder="e.g. Pre-dinner bolus" />
         </div>
-        <button class="btn btn-full" onclick="saveMedLog()">Save Medication / Insulin</button>
+        <button id="btnSaveMed" class="btn btn-full" onclick="saveMedLog()">Save Medication / Insulin</button>
       </div>
 
       <!-- Vitals Sub-panel -->
@@ -265,7 +281,7 @@
           <div class="form-group"><label>Date</label><input type="date" id="vDate" /></div>
         </div>
         <div class="form-group"><label>Notes</label><input type="text" id="vNotes" placeholder="Optional notes" /></div>
-        <button class="btn btn-full" onclick="saveVitalsLog()">Save Vitals</button>
+        <button id="btnSaveVitals" class="btn btn-full" onclick="saveVitalsLog()">Save Vitals</button>
       </div>
     </section>
 
@@ -354,7 +370,7 @@
         <div class="form-grid" style="align-items:end;">
           <div class="form-group" style="margin-bottom:0;">
             <label>Date Range</label>
-            <select id="pdfRange">
+            <select id="pdfRange" onchange="renderPdfDateSelector()">
               <option value="7">Last 7 Days</option>
               <option value="14" selected>Last 14 Days</option>
               <option value="30">Last 30 Days</option>
@@ -362,6 +378,16 @@
             </select>
           </div>
           <button class="btn" onclick="triggerPDFDownload()">⬇ Download PDF Report</button>
+        </div>
+        <div id="pdfDatesBox" class="pdf-dates-box" style="display:none;">
+          <div class="pdf-dates-hdr">
+            <span id="pdfDatesLabel">Include Dates in PDF</span>
+            <div style="display:flex;gap:6px;">
+              <button type="button" class="btn btn-outline btn-sm" style="padding:3px 8px;font-size:11px;" onclick="setAllPdfDates(true)">All</button>
+              <button type="button" class="btn btn-outline btn-sm" style="padding:3px 8px;font-size:11px;" onclick="setAllPdfDates(false)">None</button>
+            </div>
+          </div>
+          <div id="pdfDatesGrid" class="pdf-dates-grid"></div>
         </div>
       </div>
 
@@ -390,7 +416,7 @@
         <h2>🚨 Low Sugar Rescue Guide</h2>
       </div>
 
-      <!-- Interactive 15-15 Countdown Timer -->
+      <!-- Interactive 20-Min Countdown Timer -->
       <div class="timer-box">
         <div class="hero-label" style="color:var(--crimson);">20-Min Rescue Re-Check Timer</div>
         <div id="rescueTimerDigits" class="timer-digits">20:00</div>
@@ -404,7 +430,7 @@
 
       <div class="card">
         <h3 class="card-title">Step 1: Portion-Controlled Fast Rescue (&lt; 70 mg/dL)</h3>
-        <p class="card-sub" style="margin-bottom:10px;">Take ~15g fast-acting carb (low fat, low fiber), wait 15 minutes, then re-check.</p>
+        <p class="card-sub" style="margin-bottom:10px;">Take ~15g fast-acting carb (low fat, low fiber), wait 20 minutes, then re-check.</p>
         <table class="data-table">
           <thead>
             <tr><th>Packed Option</th><th>Portion (~15g Carbs)</th><th>Why It Works</th></tr>
@@ -412,7 +438,7 @@
           <tbody>
             <tr><td><strong>Glucose Tablets / Dextrose Chews</strong></td><td>3–4 tablets</td><td>Exact 4–5g each; zero fat so you stop cleanly at 15g.</td></tr>
             <tr><td><strong>Mini Fruit Juice Tetra-Pack</strong> (Real, Tropicana)</td><td>125–150 ml (half of 200 ml)</td><td>Fast liquid absorption; easy to cap without guessing.</td></tr>
-            <tr><td><strong>Glucon-D Powder</strong></td><td>1 level tbsp (~15g) in water</td><td>Pure dextrose; predictable rise within 15 minutes.</td></tr>
+            <tr><td><strong>Glucon-D Powder</strong></td><td>1 level tbsp (~15g) in water</td><td>Pure dextrose; predictable rise within 20 minutes.</td></tr>
             <tr><td><strong>Hard Candies / Mints</strong> (Polo, Alpenliebe)</td><td>3–4 pieces</td><td>Pocket-friendly and easy to count out individually.</td></tr>
             <tr><td><strong>Small Raisin / Date Pack</strong></td><td>2 tbsp raisins or 2–3 dates</td><td>Natural sugars with minimal fat.</td></tr>
           </tbody>
@@ -623,7 +649,7 @@
         <div class="card-header">
           <div>
             <h3 class="card-title">Push Notifications &amp; Med Reminders</h3>
-            <p class="card-sub">Alerts for 15-15 Rescue Timer &amp; scheduled medications</p>
+            <p class="card-sub">Alerts for 20-Min Rescue Timer &amp; scheduled medications</p>
           </div>
           <span id="notifPermBadge" class="badge badge-oat">Checking...</span>
         </div>
@@ -681,7 +707,7 @@
     <div class="drawer-list">
       <button class="drawer-link urgent" onclick="openDrawerView('rescue')">
         <span style="font-size:20px;">🚨</span>
-        <div><strong>Low Sugar Rescue Guide</strong><span>15-15 Timer, fast rescue &amp; bridge snacks</span></div>
+        <div><strong>Low Sugar Rescue Guide</strong><span>20-Min Timer, fast rescue &amp; bridge snacks</span></div>
       </button>
       <button class="drawer-link" onclick="openDrawerView('archive')">
         <span style="font-size:20px;">📈</span>
