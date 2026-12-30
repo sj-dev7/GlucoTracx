@@ -440,8 +440,8 @@ window.gtGeneratePDFReport = function(logs, meds, labs, settings, rangeDays, sel
   const objs = [];
   const addObj = body => { objs.push(body); return objs.length; };
 
-  const fontF1 = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Times-Italic >>');
-  const fontF2 = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Times-BoldItalic >>');
+  const fontF1 = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>');
+  const fontF2 = addObj('<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>');
   const pageIds = [];
   const pagesObjIdPlaceholder = addObj('');
 

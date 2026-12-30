@@ -409,7 +409,7 @@
 
     if (!readings.length) {
       ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
-      ctx.font = 'italic 17px "Instrument Serif", Georgia, serif';
+      ctx.font = '600 13px "Plus Jakarta Sans", sans-serif';
       ctx.textAlign = 'center';
       ctx.fillText(emptyText || 'No glucose readings yet', w / 2, h / 2);
       return;
@@ -431,7 +431,7 @@
     ctx.strokeStyle = isDark ? '#3D2D23' : '#E6DEC9';
     ctx.lineWidth = 1;
     ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
-    ctx.font = 'italic 13px "Instrument Serif", Georgia, serif';
+    ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'right';
     [50, lowT, 140, highT, 240].filter(v => v <= maxV).forEach(v => {
       const y = mapY(v);
@@ -469,7 +469,7 @@
 
       if (pts.length <= 8 || idx === 0 || idx === pts.length - 1) {
         ctx.fillStyle = isDark ? '#F5EDE2' : '#362218';
-        ctx.font = 'italic 14px "Instrument Serif", Georgia, serif';
+        ctx.font = '700 10px "Plus Jakarta Sans", sans-serif';
         ctx.textAlign = 'center';
         ctx.fillText(fmtGlucose(p.v), p.x, p.y - 8);
       }
@@ -477,7 +477,7 @@
 
     // X-axis labels
     ctx.fillStyle = isDark ? '#C2AF9D' : '#7A6355';
-    ctx.font = 'italic 13px "Instrument Serif", Georgia, serif';
+    ctx.font = '600 10px "Plus Jakarta Sans", sans-serif';
     ctx.textAlign = 'left';
     ctx.fillText(pts[0].lbl, padL, h - 8);
     if (pts.length > 1) {
